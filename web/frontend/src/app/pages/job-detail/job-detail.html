@@ -1,0 +1,139 @@
+@if (error()) {
+  <div class="banner banner--error">{{ error() }}</div>
+}
+
+@if (job(); as j) {
+  <div class="stack">
+    <header class="page-head">
+      <div class="card__title">
+        <div class="row">
+          <h1>{{ j.name }}</h1>
+          <app-status-badge [status]="j.status" />
+        </div>
+        <p class="subtitle">
+          {{ j.kind === 'train' ? 'Training run' : 'Prediction run' }} ·
+          started {{ (j.started_at ?? j.created_at) | date: 'medium' }}
+          @if (isActive() && epoch() !== null) {
+            · epoch {{ epoch() }}
+          }
+        </p>
+      </div>
+      <div class="row">
+        <a class="btn" routerLink="/jobs">All runs</a>
+        @if (isActive()) {
+          <button class="btn btn--danger" type="button" (click)="cancel()">Cancel run</button>
+        }
+      </div>
+    </header>
+
+    @if (j.error) {
+      <div class="banner banner--error">
+        <div>
+          <strong>The run failed.</strong>
+          <p class="failure">{{ j.error }}</p>
+        </div>
+      </div>
+    }
+
+    @if (j.status === 'succeeded' && resultsError()) {
+      <div class="banner">{{ resultsError() }}</div>
+    }
+
+    @if (results(); as r) {
+      <section class="card stack">
+        <div class="card__header">
+          <div class="card__title">
+            <h2>Test set results</h2>
+            <p class="subtitle">
+              Held-out split, scored by the chosen metrics
+              @if (r.n_models > 1) {
+                · showing model 1 of {{ r.n_models }}
+              }
+            </p>
+          </div>
+          <a class="btn btn--sm" [routerLink]="['/predict']" [queryParams]="{ job: j.id }">
+            Use this model
+          </a>
+        </div>
+
+        @if (metricEntries().length) {
+          <div class="metric-row">
+            @for (entry of metricEntries(); track entry[0]) {
+              <div class="metric">
+                <div class="metric__label">{{ entry[0] }}</div>
+                <div class="metric__value">{{ entry[1] }}</div>
+              </div>
+            }
+          </div>
+        }
+      </section>
+
+      @for (s of r.series; track s.target) {
+        <section class="card">
+          <div class="charts">
+            <app-parity-chart [target]="s.target" [points]="s.points" />
+            <app-residual-chart [bins]="s.residuals.bins" [counts]="s.residuals.counts" />
+          </div>
+        </section>
+      }
+
+      @for (c of r.curves; track c.model) {
+        <section class="card">
+          <app-loss-chart [epochs]="c.epochs" [modelLabel]="c.model" />
+        </section>
+      }
+    }
+
+    @if (predictions(); as p) {
+      <section class="card stack">
+        <div class="card__header">
+          <div class="card__title">
+            <h2>Predictions</h2>
+            <p class="subtitle">{{ p.n_rows }} rows · showing the first {{ p.rows.length }}</p>
+          </div>
+          <a class="btn btn--primary btn--sm" [href]="downloadUrl()" download>Download CSV</a>
+        </div>
+        <div class="table-wrap table-wrap--tall">
+          <table>
+            <thead>
+              <tr>
+                @for (col of p.columns; track col) {
+                  <th scope="col">{{ col }}</th>
+                }
+              </tr>
+            </thead>
+            <tbody>
+              @for (row of p.rows; track $index) {
+                <tr>
+                  @for (cell of row; track $index) {
+                    <td class="mono cell">{{ cell }}</td>
+                  }
+                </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </section>
+    }
+
+    <section class="card stack">
+      <div class="card__header">
+        <div class="card__title">
+          <h2>Log</h2>
+          <p class="subtitle">
+            Output from the chemprop process
+            @if (isActive()) {
+              · refreshing every few seconds
+            }
+          </p>
+        </div>
+      </div>
+      <pre class="log">{{ log() || 'Waiting for output…' }}</pre>
+    </section>
+
+    <details class="card">
+      <summary>Command</summary>
+      <pre class="log log--command">chemprop {{ j.argv.join(' ') }}</pre>
+    </details>
+  </div>
+}

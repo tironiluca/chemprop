@@ -1,0 +1,4 @@
+# The chemprop package itself is installed from the repository root (see ../Dockerfile).
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
