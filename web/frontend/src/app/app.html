@@ -1,0 +1,67 @@
+@if (authRequired() && !authenticated()) {
+  <div class="login">
+    <form class="card login__card stack" (submit)="submitToken($event)">
+      <div class="card__title">
+        <h1>Chemprop</h1>
+        <p class="subtitle">This instance is protected by an access token.</p>
+      </div>
+      <div class="field">
+        <label for="token">Access token</label>
+        <input
+          id="token"
+          type="password"
+          autocomplete="current-password"
+          [value]="tokenInput()"
+          (input)="tokenInput.set($any($event.target).value)"
+        />
+        @if (loginError()) {
+          <p class="field__error">{{ loginError() }}</p>
+        }
+      </div>
+      <button class="btn btn--primary" type="submit" [disabled]="!tokenInput()">Sign in</button>
+    </form>
+  </div>
+} @else {
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" routerLink="/dashboard">
+        <span class="brand__mark" aria-hidden="true">⬡</span>
+        <span class="brand__text">
+          <strong>Chemprop</strong>
+          @if (version()) {
+            <span class="brand__version">v{{ version() }}</span>
+          }
+        </span>
+      </a>
+
+      <nav aria-label="Main">
+        @for (item of nav; track item.path) {
+          <a
+            class="nav-link"
+            [routerLink]="item.path"
+            routerLinkActive="nav-link--active"
+            [routerLinkActiveOptions]="{ exact: false }"
+          >
+            <span class="nav-link__glyph" aria-hidden="true">{{ item.glyph }}</span>
+            {{ item.label }}
+          </a>
+        }
+      </nav>
+
+      <div class="spacer"></div>
+
+      <div class="sidebar__footer">
+        <button class="btn btn--ghost btn--sm" type="button" (click)="toggleTheme()">
+          {{ theme() === 'dark' ? '☀ Light' : '☾ Dark' }}
+        </button>
+        @if (authRequired()) {
+          <button class="btn btn--ghost btn--sm" type="button" (click)="signOut()">Sign out</button>
+        }
+      </div>
+    </aside>
+
+    <main class="content">
+      <router-outlet />
+    </main>
+  </div>
+}

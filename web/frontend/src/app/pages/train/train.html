@@ -1,0 +1,298 @@
+<form class="stack" (submit)="submit($event)">
+  <header class="page-head">
+    <div class="card__title">
+      <h1>New training run</h1>
+      <p class="subtitle">
+        Every option here maps to a <code>chemprop train</code> flag. Defaults match the CLI.
+      </p>
+    </div>
+    <a class="btn" routerLink="/jobs">All runs</a>
+  </header>
+
+  @if (error()) {
+    <div class="banner banner--error">{{ error() }}</div>
+  }
+
+  @if (datasets().length === 0) {
+    <p class="empty">
+      No datasets yet — <a routerLink="/datasets">upload a CSV</a> first.
+    </p>
+  } @else {
+    <section class="card stack">
+      <div class="card__title">
+        <h2>Data</h2>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="dataset">Dataset</label>
+          <select id="dataset" [ngModel]="datasetId()" (ngModelChange)="datasetId.set($event)" name="dataset">
+            @for (d of datasets(); track d.id) {
+              <option [value]="d.id">{{ d.name }} ({{ d.n_rows }} rows)</option>
+            }
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="name">Run name</label>
+          <input id="name" name="name" type="text" [ngModel]="name()" (ngModelChange)="name.set($event)" />
+        </div>
+      </div>
+
+      @if (detail(); as d) {
+        <app-column-picker
+          label="SMILES columns"
+          hint="One column per molecule. Two or more makes it a multi-component model."
+          [options]="d.profile"
+          [(selected)]="smilesColumns"
+          suggest="smiles"
+        />
+        <app-column-picker
+          label="Target columns"
+          hint="The properties to predict. Several targets train one multi-task model."
+          [options]="d.profile"
+          [(selected)]="targetColumns"
+          suggest="numeric"
+        />
+      }
+    </section>
+
+    <section class="card stack">
+      <div class="card__title">
+        <h2>Task</h2>
+        <p class="subtitle">The task type sets the default loss function and the output layer.</p>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="task">Task type</label>
+          <select id="task" name="task" [ngModel]="taskType()" (ngModelChange)="taskType.set($event)">
+            @for (t of meta()?.task_types ?? []; track t) {
+              <option [value]="t">{{ taskLabels[t] ?? t }}</option>
+            }
+          </select>
+        </div>
+
+        @if (isMulticlass()) {
+          <div class="field">
+            <label for="classes">Number of classes</label>
+            <input
+              id="classes"
+              name="classes"
+              type="number"
+              min="3"
+              max="100"
+              [ngModel]="multiclassNumClasses()"
+              (ngModelChange)="multiclassNumClasses.set(+$event)"
+            />
+          </div>
+        }
+      </div>
+
+      <div class="field">
+        <span class="label">Metrics</span>
+        <p class="field__hint">
+          Reported on the test split. The first one is also used for early stopping when you set
+          patience. Leaving this empty uses the task's default metric.
+        </p>
+        <div class="chips">
+          @for (m of availableMetrics(); track m) {
+            <label class="chip" [class.chip--on]="metrics().includes(m)">
+              <input type="checkbox" [checked]="metrics().includes(m)" (change)="toggleMetric(m)" />
+              {{ m }}
+            </label>
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="card stack">
+      <div class="card__title">
+        <h2>Training</h2>
+      </div>
+
+      <div class="form-grid">
+        <div class="field">
+          <label for="epochs">Epochs</label>
+          <input id="epochs" name="epochs" type="number" min="1" max="2000"
+            [ngModel]="epochs()" (ngModelChange)="epochs.set(+$event)" />
+        </div>
+        <div class="field">
+          <label for="batch">Batch size</label>
+          <input id="batch" name="batch" type="number" min="1" max="4096"
+            [ngModel]="batchSize()" (ngModelChange)="batchSize.set(+$event)" />
+        </div>
+        <div class="field">
+          <label for="patience">Early-stopping patience</label>
+          <input id="patience" name="patience" type="number" min="1" placeholder="off"
+            [ngModel]="patience()" (ngModelChange)="patience.set($event === '' || $event === null ? null : +$event)" />
+          <p class="field__hint">Epochs without improvement before stopping. Empty means no early stopping.</p>
+        </div>
+        <div class="field">
+          <label for="ensemble">Ensemble size</label>
+          <input id="ensemble" name="ensemble" type="number" min="1" max="10"
+            [ngModel]="ensembleSize()" (ngModelChange)="ensembleSize.set(+$event)" />
+          <p class="field__hint">Models trained per split. More than one enables ensemble uncertainty.</p>
+        </div>
+      </div>
+
+      <fieldset>
+        <legend>Data splitting</legend>
+        <div class="form-grid">
+          <div class="field">
+            <label for="split">Split type</label>
+            <select id="split" name="split" [ngModel]="splitType()" (ngModelChange)="splitType.set($event)">
+              @for (s of meta()?.split_types ?? []; track s) {
+                <option [value]="s">{{ s }}</option>
+              }
+            </select>
+            <p class="field__hint">
+              Scaffold splits give a harder, more realistic estimate than a random split.
+            </p>
+          </div>
+          <div class="field">
+            <label for="split-train">Train / validation / test</label>
+            <div class="row row--split">
+              <input id="split-train" name="split-train" type="number" step="0.05" min="0" max="1"
+                [ngModel]="splitTrain()" (ngModelChange)="splitTrain.set(+$event)" />
+              <input name="split-val" type="number" step="0.05" min="0" max="1"
+                [ngModel]="splitVal()" (ngModelChange)="splitVal.set(+$event)" />
+              <input name="split-test" type="number" step="0.05" min="0" max="1"
+                [ngModel]="splitTest()" (ngModelChange)="splitTest.set(+$event)" />
+            </div>
+            <p class="field__hint" [class.field__error]="splitSum() !== 1">Sum: {{ splitSum() }}</p>
+          </div>
+          <div class="field">
+            <label for="seed">Data seed</label>
+            <input id="seed" name="seed" type="number" min="0"
+              [ngModel]="dataSeed()" (ngModelChange)="dataSeed.set(+$event)" />
+          </div>
+        </div>
+      </fieldset>
+    </section>
+
+    <section class="card stack">
+      <div class="card__header">
+        <div class="card__title">
+          <h2>Model and optimiser</h2>
+          <p class="subtitle">The chemprop defaults are a reasonable starting point.</p>
+        </div>
+        <button class="btn btn--sm" type="button" (click)="showAdvanced.set(!showAdvanced())">
+          {{ showAdvanced() ? 'Hide' : 'Show' }}
+        </button>
+      </div>
+
+      @if (showAdvanced()) {
+        <div class="form-grid">
+          <div class="field">
+            <label for="mhd">Message hidden dim</label>
+            <input id="mhd" name="mhd" type="number" min="8" max="4096"
+              [ngModel]="messageHiddenDim()" (ngModelChange)="messageHiddenDim.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="depth">Message passing depth</label>
+            <input id="depth" name="depth" type="number" min="1" max="10"
+              [ngModel]="depth()" (ngModelChange)="depth.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="fhd">FFN hidden dim</label>
+            <input id="fhd" name="fhd" type="number" min="8" max="4096"
+              [ngModel]="ffnHiddenDim()" (ngModelChange)="ffnHiddenDim.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="fnl">FFN layers</label>
+            <input id="fnl" name="fnl" type="number" min="1" max="6"
+              [ngModel]="ffnNumLayers()" (ngModelChange)="ffnNumLayers.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="dropout">Dropout</label>
+            <input id="dropout" name="dropout" type="number" step="0.05" min="0" max="0.9"
+              [ngModel]="dropout()" (ngModelChange)="dropout.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="agg">Aggregation</label>
+            <select id="agg" name="agg" [ngModel]="aggregation()" (ngModelChange)="aggregation.set($event)">
+              @for (a of meta()?.aggregations ?? []; track a) {
+                <option [value]="a">{{ a }}</option>
+              }
+            </select>
+          </div>
+          <div class="field">
+            <label for="warmup">Warm-up epochs</label>
+            <input id="warmup" name="warmup" type="number" min="0"
+              [ngModel]="warmupEpochs()" (ngModelChange)="warmupEpochs.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="initlr">Initial LR</label>
+            <input id="initlr" name="initlr" type="number" step="0.0001" min="0"
+              [ngModel]="initLr()" (ngModelChange)="initLr.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="maxlr">Max LR</label>
+            <input id="maxlr" name="maxlr" type="number" step="0.0001" min="0"
+              [ngModel]="maxLr()" (ngModelChange)="maxLr.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="finallr">Final LR</label>
+            <input id="finallr" name="finallr" type="number" step="0.0001" min="0"
+              [ngModel]="finalLr()" (ngModelChange)="finalLr.set(+$event)" />
+          </div>
+          <div class="field">
+            <label for="workers">Dataloader workers</label>
+            <input id="workers" name="workers" type="number" min="0" max="16"
+              [ngModel]="numWorkers()" (ngModelChange)="numWorkers.set(+$event)" />
+          </div>
+          <div class="field">
+            <span class="label">Options</span>
+            <label class="checkbox">
+              <input type="checkbox" name="bn" [ngModel]="batchNorm()" (ngModelChange)="batchNorm.set($event)" />
+              Batch normalisation after aggregation
+            </label>
+          </div>
+        </div>
+      }
+    </section>
+
+    @if (problems().length) {
+      <section class="banner">
+        <div>
+          <strong>Before you start:</strong>
+          <ul class="problems">
+            @for (p of problems(); track p) {
+              <li>{{ p }}</li>
+            }
+          </ul>
+        </div>
+      </section>
+    }
+
+    <section class="card stack">
+      <div class="card__header">
+        <div class="card__title">
+          <h2>Command</h2>
+          <p class="subtitle">
+            The exact command this run will execute — useful for reproducing it on a cluster.
+          </p>
+        </div>
+        <button class="btn btn--sm" type="button" (click)="showCommand()" [disabled]="problems().length > 0">
+          Preview
+        </button>
+      </div>
+      @if (previewError()) {
+        <div class="banner banner--error">{{ previewError() }}</div>
+      }
+      @if (preview().length) {
+        <pre class="command">chemprop {{ preview().join(' ') }}</pre>
+      }
+    </section>
+
+    <div class="row">
+      <button class="btn btn--primary" type="submit" [disabled]="!canSubmit()">
+        {{ submitting() ? 'Starting…' : 'Start training' }}
+      </button>
+      <span class="subtitle">
+        The run is queued and executed by the server; you can close this page.
+      </span>
+    </div>
+  }
+</form>

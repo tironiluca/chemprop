@@ -1,0 +1,28 @@
+# Self-hosted Chemprop UI.
+#
+#   cd <repo root>
+#   docker compose -f web/docker-compose.yml up --build
+#
+# Then open http://localhost:8000.
+
+services:
+  chemprop-ui:
+    build:
+      context: ..
+      dockerfile: web/Dockerfile
+    ports:
+      - '8000:8000'
+    volumes:
+      # Uploaded datasets, trained models, run logs and the SQLite database.
+      - chemprop-ui-data:/data
+    environment:
+      # Leave unset for an open instance on a trusted network; set it to require a token.
+      # CHEMPROP_UI_TOKEN: change-me
+      CHEMPROP_UI_MAX_JOBS: '1'
+      CHEMPROP_UI_MAX_UPLOAD_MB: '200'
+    restart: unless-stopped
+    # Training is memory-hungry; raise this for large datasets.
+    shm_size: '1gb'
+
+volumes:
+  chemprop-ui-data:
