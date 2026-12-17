@@ -40,7 +40,7 @@ COPY web/backend/requirements.txt ./requirements.txt
 RUN pip install -r requirements.txt
 
 # Install chemprop itself from this checkout, so the UI and the CLI are always the same version.
-COPY pyproject.toml README.md LICENSE.txt ./chemprop-src/
+COPY pyproject.toml MANIFEST.in README.md LICENSE.txt ./chemprop-src/
 COPY chemprop ./chemprop-src/chemprop
 RUN pip install ./chemprop-src
 
