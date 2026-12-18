@@ -253,7 +253,9 @@ def add_hpopt_args(parser: ArgumentParser) -> ArgumentParser:
     raytune_args.add_argument(
         "--raytune-max-concurrent-trials",
         type=int,
-        help="Passed directly to Ray Tune TuneConfig to control maximum concurrent trials",
+        help="Passed directly to Ray Tune TuneConfig to control maximum concurrent trials. If "
+        "``--raytune-num-cpus`` or ``--raytune-num-gpus`` is also given, those resources are "
+        "additionally divided evenly between this many trials.",
     )
 
     hyperopt_args = parser.add_argument_group("Hyperopt arguments")
@@ -329,6 +331,12 @@ def process_hpopt_args(args: Namespace) -> Namespace:
             search_parameters.discard(param)
 
     args.search_parameter_keywords = list(search_parameters)
+
+    if args.raytune_max_concurrent_trials is not None and args.raytune_max_concurrent_trials < 1:
+        raise ValueError(
+            "The maximum number of concurrent trials must be at least 1. Got: "
+            f"{args.raytune_max_concurrent_trials}."
+        )
 
     if not args.hyperopt_n_initial_points:
         args.hyperopt_n_initial_points = args.raytune_num_samples // 2
@@ -520,6 +528,7 @@ def tune_model(
         num_samples=args.raytune_num_samples,
         scheduler=scheduler,
         search_alg=search_alg,
+        max_concurrent_trials=args.raytune_max_concurrent_trials,
         trial_dirname_creator=lambda trial: str(trial.trial_id),
     )
 
