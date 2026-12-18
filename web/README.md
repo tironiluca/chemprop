@@ -133,11 +133,15 @@ Two things worth knowing before starting a long search:
 
 - **Every trial is a full training run.** Ten trials of fifty epochs is ten times the work of one
   training run, on the same machine.
-- **Concurrency cannot be capped from these flags.** Despite its help text,
-  `--raytune-max-concurrent-trials` is not passed to Ray's `TuneConfig`; `chemprop/cli/hpopt.py`
-  uses it only to divide the CPU budget across `ScalingConfig`'s workers. Ray therefore starts as
-  many trials as it thinks fit. Setting `--raytune-num-cpus 1` does not serialize them either — the
-  Train controller takes that CPU and the worker never gets scheduled, so the run hangs.
+- **Concurrency cannot be capped from these flags**, which is why the UI does not offer the
+  setting. Despite its help text, `--raytune-max-concurrent-trials` is not passed to Ray's
+  `TuneConfig`; `chemprop/cli/hpopt.py` uses it only to divide the CPU budget across
+  `ScalingConfig`'s workers, and only when `--raytune-num-cpus` or `--raytune-num-gpus` is given as
+  well. Ray therefore starts as many trials as it thinks fit. Setting `--raytune-num-cpus 1` does
+  not serialize them either — the Train controller takes that CPU and the worker never gets
+  scheduled, so the run hangs. Reported upstream as chemprop/chemprop#1402, with a fix proposed in
+  chemprop/chemprop#1403; both were still open when this was written. Once that lands, the trial
+  cap is worth adding to the search form.
 - **So a search can finish with fewer trials than you asked for.** Concurrent trials share a
   Lightning checkpoint directory under `/tmp` and the losers fail with a `FileNotFoundError`. The
   run page reports how many trials finished out of how many were requested rather than quietly
