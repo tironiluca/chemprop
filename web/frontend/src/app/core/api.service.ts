@@ -4,8 +4,12 @@ import { Observable, throwError } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 
 import {
+  Attachment,
+  AttachmentKind,
   Dataset,
   DatasetDetail,
+  HpoptRequest,
+  HpoptResults,
   Job,
   JobKind,
   JobLog,
@@ -96,6 +100,26 @@ export class ApiService {
     return this.wrap(this.http.delete<void>(`${this.base}/datasets/${id}`));
   }
 
+  // descriptor and feature files attached to a dataset
+  attachments(datasetId: string) {
+    return this.wrap(
+      this.http.get<Attachment[]>(`${this.base}/datasets/${datasetId}/attachments`),
+    );
+  }
+
+  uploadAttachment(datasetId: string, file: File, kind: AttachmentKind) {
+    const body = new FormData();
+    body.append('file', file, file.name);
+    body.append('kind', kind);
+    return this.wrap(
+      this.http.post<Attachment>(`${this.base}/datasets/${datasetId}/attachments`, body),
+    );
+  }
+
+  deleteAttachment(id: string) {
+    return this.wrap(this.http.delete<void>(`${this.base}/attachments/${id}`));
+  }
+
   // models
   models() {
     return this.wrap(this.http.get<ModelRecord[]>(`${this.base}/models`));
@@ -141,6 +165,10 @@ export class ApiService {
     return this.wrap(this.http.get<TrainingResults>(`${this.base}/jobs/${id}/results`));
   }
 
+  hpoptResults(id: string) {
+    return this.wrap(this.http.get<HpoptResults>(`${this.base}/jobs/${id}/hpopt`));
+  }
+
   predictions(id: string) {
     return this.wrap(
       this.http.get<TablePreview & { n_rows: number }>(`${this.base}/jobs/${id}/predictions`),
@@ -160,6 +188,10 @@ export class ApiService {
     return this.wrap(this.http.post<Job>(`${this.base}/predict`, req));
   }
 
+  submitHpopt(req: HpoptRequest) {
+    return this.wrap(this.http.post<Job>(`${this.base}/hpopt`, req));
+  }
+
   /** Build the command without queueing anything, so the preview is the real command line. */
   previewTrain(req: TrainRequest) {
     return this.wrap(this.http.post<{ argv: string[] }>(`${this.base}/train?dry_run=true`, req));
@@ -167,5 +199,9 @@ export class ApiService {
 
   previewPredict(req: PredictRequest) {
     return this.wrap(this.http.post<{ argv: string[] }>(`${this.base}/predict?dry_run=true`, req));
+  }
+
+  previewHpopt(req: HpoptRequest) {
+    return this.wrap(this.http.post<{ argv: string[] }>(`${this.base}/hpopt?dry_run=true`, req));
   }
 }

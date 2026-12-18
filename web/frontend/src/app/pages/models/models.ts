@@ -47,7 +47,10 @@ import { formatValue } from '../../charts/scale';
                   <tr>
                     <td>
                       {{ m.name }}
-                      <span class="pill">{{ m.source }}</span>
+                      <span class="pill">{{ m.source === 'hpopt' ? 'searched' : m.source }}</span>
+                      @for (chip of featurizationChips(m); track chip) {
+                        <span class="pill">{{ chip }}</span>
+                      }
                     </td>
                     <td>{{ m.task_type }}</td>
                     <td class="mono">{{ m.target_columns.join(', ') || '—' }}</td>
@@ -142,6 +145,19 @@ import { formatValue } from '../../charts/scale';
 })
 export class ModelsPage {
   private readonly api = inject(ApiService);
+
+  /** What a model needs at predict time, so the list says it before the predict form does. */
+  protected featurizationChips(model: ModelRecord): string[] {
+    const f = model.featurization;
+    if (!f) {
+      return [];
+    }
+    return [
+      ...f.molecule_featurizers,
+      ...f.descriptors_columns,
+      ...Object.keys(f.attachments).map((k) => `${k.replace('_', ' ')} file`),
+    ];
+  }
 
   protected readonly models = signal<ModelRecord[]>([]);
   protected readonly error = signal('');

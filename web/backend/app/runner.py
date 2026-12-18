@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -22,6 +23,8 @@ from .db import Database, now
 logger = logging.getLogger(__name__)
 
 LOG_NAME = "job.log"
+# CSI sequences (colour, cursor moves) as written by Ray, Lightning and tqdm.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # Log tail kept in memory so the UI can poll cheaply without re-reading large files.
 TAIL_LINES = 400
 
@@ -140,8 +143,13 @@ class JobRunner:
         if self.on_finish is not None:
             try:
                 self.on_finish(self.db.get("jobs", job["id"]) or job, returncode)
-            except Exception:
+            except Exception as e:
                 logger.exception("on_finish hook failed for job %s", job["id"])
+                # The run itself finished; it is the bookkeeping that broke. Say so on the job
+                # rather than leaving a successful run with nothing to show for it.
+                self.db.update(
+                    "jobs", job["id"], error=f"The run finished but could not be recorded: {e}"
+                )
 
     # cancellation ----------------------------------------------------------------------------
     def cancel(self, job_id: str) -> bool:
@@ -176,7 +184,9 @@ class JobRunner:
             return ""
         with path.open("r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()
-        return "".join(lines[-tail:] if tail else lines)
+        text = "".join(lines[-tail:] if tail else lines)
+        # Ray and Lightning colour their output; the raw escapes only clutter the log pane.
+        return ANSI_ESCAPE.sub("", text)
 
     @staticmethod
     def _error_summary(log_path: Path, returncode: int) -> str:

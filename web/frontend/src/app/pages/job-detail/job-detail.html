@@ -11,7 +11,7 @@
           <app-status-badge [status]="j.status" />
         </div>
         <p class="subtitle">
-          {{ j.kind === 'train' ? 'Training run' : 'Prediction run' }} ·
+          {{ kindLabel() }} ·
           started {{ (j.started_at ?? j.created_at) | date: 'medium' }}
           @if (isActive() && epoch() !== null) {
             · epoch {{ epoch() }}
@@ -27,9 +27,11 @@
     </header>
 
     @if (j.error) {
-      <div class="banner banner--error">
+      <div class="banner" [class.banner--error]="j.status !== 'succeeded'">
         <div>
-          <strong>The run failed.</strong>
+          <strong>
+            {{ j.status === 'succeeded' ? 'The run finished with a problem.' : 'The run failed.' }}
+          </strong>
           <p class="failure">{{ j.error }}</p>
         </div>
       </div>
@@ -80,6 +82,88 @@
       @for (c of r.curves; track c.model) {
         <section class="card">
           <app-loss-chart [epochs]="c.epochs" [modelLabel]="c.model" />
+        </section>
+      }
+    }
+
+    @if (search(); as r) {
+      <section class="card stack">
+        <div class="card__header">
+          <div class="card__title">
+            <h2>Best configuration</h2>
+            <p class="subtitle">
+              {{ r.n_complete }}
+              @if (r.n_requested && r.n_requested !== r.n_complete) {
+                of {{ r.n_requested }}
+              }
+              trial{{ r.n_complete === 1 ? '' : 's' }} finished · searched
+              <span class="mono">{{ r.searched_parameters.join(', ') }}</span>
+            </p>
+          </div>
+          @if (r.model_id) {
+            <a class="btn btn--sm" [routerLink]="['/predict']" [queryParams]="{ model: r.model_id }">
+              Use the best model
+            </a>
+          }
+        </div>
+
+        @if (r.n_requested && r.n_requested > r.n_complete) {
+          <div class="banner">
+            {{ r.n_requested - r.n_complete }} trial(s) did not finish. The log below says why —
+            on a small machine this is usually too many trials competing for the same CPUs.
+          </div>
+        }
+
+        @if (r.trials.length) {
+          <div class="metric-row">
+            <div class="metric">
+              <div class="metric__label">best {{ r.tracking_metric }}</div>
+              <div class="metric__value">{{ formatValue(r.trials[0].metric, 4) }}</div>
+            </div>
+            @for (p of r.searched_parameters; track p) {
+              <div class="metric">
+                <div class="metric__label">{{ p }}</div>
+                <div class="metric__value">{{ r.trials[0].params[p] ?? '—' }}</div>
+              </div>
+            }
+          </div>
+        }
+
+        <details>
+          <summary>Full configuration ({{ bestConfigRows().length }} settings)</summary>
+          <div class="table-wrap table-wrap--tall">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Setting</th>
+                  <th scope="col">Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of bestConfigRows(); track row.key) {
+                  <tr>
+                    <td class="mono">
+                      {{ row.key }}
+                      @if (row.searched) {
+                        <span class="pill">searched</span>
+                      }
+                    </td>
+                    <td class="mono cell">{{ row.value }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </section>
+
+      @if (r.trials.length) {
+        <section class="card">
+          <app-trials-chart
+            [trials]="r.trials"
+            [metric]="r.tracking_metric"
+            [parameters]="r.searched_parameters"
+          />
         </section>
       }
     }

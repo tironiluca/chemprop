@@ -15,8 +15,9 @@ import { LossChart } from '../../charts/loss-chart';
 import { ParityChart } from '../../charts/parity-chart';
 import { ResidualChart } from '../../charts/residual-chart';
 import { formatValue } from '../../charts/scale';
+import { TrialsChart } from '../../charts/trials-chart';
 import { ApiService } from '../../core/api.service';
-import { Job, TablePreview, TrainingResults } from '../../core/api.types';
+import { HpoptResults, Job, TablePreview, TrainingResults } from '../../core/api.types';
 import { StatusBadge } from '../../shared/ui';
 
 const POLL_MS = 2500;
@@ -24,7 +25,15 @@ const POLL_MS = 2500;
 @Component({
   selector: 'app-job-detail',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [RouterLink, DatePipe, StatusBadge, ParityChart, ResidualChart, LossChart],
+  imports: [
+    RouterLink,
+    DatePipe,
+    StatusBadge,
+    ParityChart,
+    ResidualChart,
+    LossChart,
+    TrialsChart,
+  ],
   templateUrl: './job-detail.html',
   styleUrl: './job-detail.scss',
 })
@@ -38,6 +47,7 @@ export class JobDetailPage {
   protected readonly log = signal('');
   protected readonly epoch = signal<number | null>(null);
   protected readonly results = signal<TrainingResults | null>(null);
+  protected readonly search = signal<HpoptResults | null>(null);
   protected readonly resultsError = signal('');
   protected readonly predictions = signal<(TablePreview & { n_rows: number }) | null>(null);
   protected readonly error = signal('');
@@ -58,11 +68,34 @@ export class JobDetailPage {
 
   protected readonly downloadUrl = computed(() => this.api.predictionsDownloadUrl(this.id()));
 
+  protected readonly kindLabel = computed(
+    () =>
+      ({
+        train: 'Training run',
+        predict: 'Prediction run',
+        hpopt: 'Hyperparameter search',
+      })[this.job()?.kind ?? 'train'],
+  );
+
+  /** The winning hyperparameters, as flag-style rows the user can copy into a CLI call. */
+  protected readonly bestConfigRows = computed(() => {
+    const config = this.search()?.best_config ?? {};
+    const searched = new Set(this.search()?.searched_parameters ?? []);
+    return Object.entries(config)
+      .map(([key, value]) => ({
+        key,
+        value: Array.isArray(value) ? value.join(' ') : String(value),
+        searched: searched.has(key.replace(/-/g, '_')),
+      }))
+      .sort((a, b) => Number(b.searched) - Number(a.searched) || a.key.localeCompare(b.key));
+  });
+
   constructor() {
     effect(() => {
       const id = this.id();
       this.stopPolling();
       this.results.set(null);
+      this.search.set(null);
       this.predictions.set(null);
       this.resultsError.set('');
       this.refresh(id);
@@ -107,6 +140,11 @@ export class JobDetailPage {
     if (job.kind === 'train') {
       this.api.trainingResults(job.id).subscribe({
         next: (r) => this.results.set(r),
+        error: (e: Error) => this.resultsError.set(e.message),
+      });
+    } else if (job.kind === 'hpopt') {
+      this.api.hpoptResults(job.id).subscribe({
+        next: (r) => this.search.set(r),
         error: (e: Error) => this.resultsError.set(e.message),
       });
     } else {

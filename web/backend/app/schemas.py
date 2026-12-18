@@ -43,6 +43,77 @@ Metric = Literal[
     "f1",
 ]
 
+MoleculeFeaturizer = Literal[
+    "rdkit_2d",
+    "v1_rdkit_2d",
+    "v1_rdkit_2d_normalized",
+    "morgan_binary",
+    "morgan_count",
+    "charge",
+]
+
+# npz files that can be attached to a dataset. The keys match chemprop's CLI flags.
+AttachmentKind = Literal[
+    "descriptors",
+    "atom_features",
+    "atom_descriptors",
+    "bond_features",
+    "bond_descriptors",
+]
+
+ATTACHMENT_FLAGS: dict[str, str] = {
+    "descriptors": "--descriptors-path",
+    "atom_features": "--atom-features-path",
+    "atom_descriptors": "--atom-descriptors-path",
+    "bond_features": "--bond-features-path",
+    "bond_descriptors": "--bond-descriptors-path",
+}
+
+SEARCH_PARAMETER_KEYWORDS = (
+    "basic",
+    "learning_rate",
+    "all",
+    "activation",
+    "aggregation",
+    "aggregation_norm",
+    "batch_size",
+    "depth",
+    "dropout",
+    "ffn_hidden_dim",
+    "ffn_num_layers",
+    "final_lr",
+    "final_lr_ratio",
+    "init_lr",
+    "init_lr_ratio",
+    "max_lr",
+    "message_hidden_dim",
+    "warmup_epochs",
+)
+
+SearchParameter = Literal[
+    "basic",
+    "learning_rate",
+    "all",
+    "activation",
+    "aggregation",
+    "aggregation_norm",
+    "batch_size",
+    "depth",
+    "dropout",
+    "ffn_hidden_dim",
+    "ffn_num_layers",
+    "final_lr",
+    "final_lr_ratio",
+    "init_lr",
+    "init_lr_ratio",
+    "max_lr",
+    "message_hidden_dim",
+    "warmup_epochs",
+]
+
+SearchAlgorithm = Literal["random", "hyperopt", "optuna"]
+TrialScheduler = Literal["FIFO", "AsyncHyperBand"]
+
 UncertaintyMethod = Literal[
     "none",
     "mve",
@@ -54,6 +125,34 @@ UncertaintyMethod = Literal[
     "dropout",
     "quantile-regression",
 ]
+
+
+class Featurization(BaseModel):
+    """Extra descriptors and features layered on top of the learned representation.
+
+    A model must be *used* the way it was trained, so this is stored on the model record and the
+    predict form starts from the stored copy rather than from blank defaults.
+    """
+
+    molecule_featurizers: list[MoleculeFeaturizer] = Field(default_factory=list)
+    # Numeric columns that are already in the uploaded CSV (temperature, % fluorination, ...).
+    descriptors_columns: list[str] = Field(default_factory=list)
+    # Uploaded .npz files, keyed by the kind of feature they carry: kind -> attachment id.
+    attachments: dict[AttachmentKind, str] = Field(default_factory=dict)
+
+    no_descriptor_scaling: bool = False
+    no_atom_feature_scaling: bool = False
+    no_atom_descriptor_scaling: bool = False
+    no_bond_feature_scaling: bool = False
+    no_bond_descriptor_scaling: bool = False
+
+    @field_validator("molecule_featurizers", "descriptors_columns")
+    @classmethod
+    def _no_duplicates(cls, v: list[str]) -> list[str]:
+        cleaned = [s.strip() for s in v if s and s.strip()]
+        if len(cleaned) != len(set(cleaned)):
+            raise ValueError("Duplicate entries")
+        return cleaned
 
 
 class TrainRequest(BaseModel):
@@ -92,6 +191,8 @@ class TrainRequest(BaseModel):
     metrics: list[Metric] = Field(default_factory=list)
     num_workers: int = Field(default=0, ge=0, le=16)
     save_test_predictions: bool = True
+
+    featurization: Featurization = Field(default_factory=Featurization)
 
     @model_validator(mode="after")
     def _epochs_exceed_warmup(self) -> "TrainRequest":
@@ -132,6 +233,44 @@ class PredictRequest(BaseModel):
     num_workers: int = Field(default=0, ge=0, le=16)
     drop_extra_columns: bool = False
 
+    featurization: Featurization = Field(default_factory=Featurization)
+
+
+class HpoptRequest(TrainRequest):
+    """A hyperparameter search. The train fields are the starting point and the fixed parts."""
+
+    search_parameter_keywords: list[SearchParameter] = Field(default=["basic"], min_length=1)
+    raytune_num_samples: int = Field(default=10, ge=1, le=1000)
+    raytune_search_algorithm: SearchAlgorithm = "hyperopt"
+    raytune_trial_scheduler: TrialScheduler = "FIFO"
+    raytune_num_cpus: int | None = Field(default=None, ge=1, le=256)
+    raytune_num_gpus: int | None = Field(default=None, ge=0, le=16)
+    raytune_max_concurrent_trials: int | None = Field(default=None, ge=1, le=64)
+    raytune_grace_period: int = Field(default=10, ge=1, le=1000)
+    raytune_reduction_factor: int = Field(default=2, ge=2, le=10)
+    hyperopt_n_initial_points: int | None = Field(default=None, ge=1, le=1000)
+    hyperopt_random_state_seed: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def _grace_period_fits_epochs(self) -> "HpoptRequest":
+        # AsyncHyperBand stops trials early; a grace period longer than the run never triggers.
+        if self.raytune_trial_scheduler == "AsyncHyperBand" and self.raytune_grace_period > self.epochs:
+            raise ValueError(
+                f"The grace period ({self.raytune_grace_period}) must not exceed the number of "
+                f"epochs ({self.epochs})"
+            )
+        return self
+
+
+class AttachmentOut(BaseModel):
+    id: str
+    dataset_id: str
+    kind: str
+    filename: str
+    n_rows: int
+    n_features: int | None
+    created_at: str
+
 
 class DatasetOut(BaseModel):
     id: str
@@ -150,6 +289,7 @@ class ModelOut(BaseModel):
     smiles_columns: list[str]
     target_columns: list[str]
     n_models: int
+    featurization: dict[str, Any] | None
     test_metrics: dict[str, float] | None
     train_job_id: str | None
     created_at: str

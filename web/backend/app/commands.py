@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .schemas import PredictRequest, TrainRequest
+from .schemas import ATTACHMENT_FLAGS, Featurization, HpoptRequest, PredictRequest, TrainRequest
 
 # Metrics that only make sense for some task types; the UI filters too, but the server decides.
 # Ordered as a chemist would reach for them, not alphabetically — the UI shows them in this order.
@@ -45,7 +45,65 @@ def allowed_metrics(task_type: str) -> tuple[str, ...]:
     return BINARY_METRICS
 
 
-def build_train_argv(req: TrainRequest, data_path: Path, output_dir: Path) -> list[str]:
+# The scaling flags only mean something when the matching input is actually supplied, so each is
+# gated on its source rather than emitted whenever the box happens to be ticked.
+_SCALING_FLAGS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    ("no_descriptor_scaling", "--no-descriptor-scaling", ("descriptors",)),
+    ("no_atom_feature_scaling", "--no-atom-feature-scaling", ("atom_features",)),
+    ("no_atom_descriptor_scaling", "--no-atom-descriptor-scaling", ("atom_descriptors",)),
+    ("no_bond_feature_scaling", "--no-bond-feature-scaling", ("bond_features",)),
+    ("no_bond_descriptor_scaling", "--no-bond-descriptor-scaling", ("bond_descriptors",)),
+)
+
+
+def build_featurization_argv(
+    feat: Featurization, attachment_paths: dict[str, Path], available_columns: list[str] | None = None
+) -> list[str]:
+    """Flags shared by train, predict and hpopt.
+
+    ``attachment_paths`` maps an attachment kind to the npz file on disk; a kind named in
+    ``feat.attachments`` but missing here is a caller bug, so it raises rather than silently
+    training a different model than the user asked for.
+    """
+    if available_columns is not None:
+        missing = [c for c in feat.descriptors_columns if c not in available_columns]
+        if missing:
+            raise ValueError(f"Descriptor columns not in the dataset: {', '.join(missing)}")
+
+    argv: list[str] = []
+    if feat.molecule_featurizers:
+        argv += ["--molecule-featurizers", *feat.molecule_featurizers]
+    if feat.descriptors_columns:
+        argv += ["--descriptors-columns", *feat.descriptors_columns]
+
+    for kind in feat.attachments:
+        path = attachment_paths.get(kind)
+        if path is None:
+            raise ValueError(f"No uploaded file was found for the '{kind}' attachment")
+        argv += [ATTACHMENT_FLAGS[kind], str(path)]
+
+    for attr, flag, needs in _SCALING_FLAGS:
+        if getattr(feat, attr) and any(k in feat.attachments for k in needs):
+            argv.append(flag)
+    # Molecule featurizers and CSV columns both land in the per-datapoint descriptor block, so
+    # they honour --no-descriptor-scaling as well.
+    if (
+        feat.no_descriptor_scaling
+        and "--no-descriptor-scaling" not in argv
+        and (feat.molecule_featurizers or feat.descriptors_columns)
+    ):
+        argv.append("--no-descriptor-scaling")
+
+    return argv
+
+
+def build_train_argv(
+    req: TrainRequest,
+    data_path: Path,
+    output_dir: Path,
+    attachment_paths: dict[str, Path] | None = None,
+    available_columns: list[str] | None = None,
+) -> list[str]:
     bad = set(req.metrics) - set(allowed_metrics(req.task_type))
     if bad:
         raise ValueError(f"Metrics {sorted(bad)} are not valid for task type '{req.task_type}'")
@@ -109,11 +167,64 @@ def build_train_argv(req: TrainRequest, data_path: Path, output_dir: Path) -> li
     if req.save_test_predictions:
         argv.append("--save-smiles-splits")
 
+    argv += build_featurization_argv(
+        req.featurization, attachment_paths or {}, available_columns
+    )
+
+    return argv
+
+
+def build_hpopt_argv(
+    req: HpoptRequest,
+    data_path: Path,
+    output_dir: Path,
+    attachment_paths: dict[str, Path] | None = None,
+    available_columns: list[str] | None = None,
+) -> list[str]:
+    """``chemprop hpopt`` takes every train flag, plus the search itself."""
+    argv = build_train_argv(req, data_path, output_dir, attachment_paths, available_columns)
+    argv[0] = "hpopt"
+    argv += [
+        "--hpopt-save-dir",
+        str(output_dir),
+        "--search-parameter-keywords",
+        *req.search_parameter_keywords,
+        "--raytune-num-samples",
+        str(req.raytune_num_samples),
+        "--raytune-search-algorithm",
+        req.raytune_search_algorithm,
+        "--raytune-trial-scheduler",
+        req.raytune_trial_scheduler,
+    ]
+    if req.raytune_trial_scheduler == "AsyncHyperBand":
+        argv += [
+            "--raytune-grace-period",
+            str(req.raytune_grace_period),
+            "--raytune-reduction-factor",
+            str(req.raytune_reduction_factor),
+        ]
+    if req.raytune_num_cpus is not None:
+        argv += ["--raytune-num-cpus", str(req.raytune_num_cpus)]
+    if req.raytune_num_gpus is not None:
+        argv += ["--raytune-num-gpus", str(req.raytune_num_gpus)]
+    if req.raytune_max_concurrent_trials is not None:
+        argv += ["--raytune-max-concurrent-trials", str(req.raytune_max_concurrent_trials)]
+    if req.raytune_search_algorithm == "hyperopt":
+        if req.hyperopt_n_initial_points is not None:
+            argv += ["--hyperopt-n-initial-points", str(req.hyperopt_n_initial_points)]
+        if req.hyperopt_random_state_seed is not None:
+            argv += ["--hyperopt-random-state-seed", str(req.hyperopt_random_state_seed)]
     return argv
 
 
 def build_predict_argv(
-    req: PredictRequest, test_path: Path, model_paths: list[Path], output_path: Path, task_type: str | None
+    req: PredictRequest,
+    test_path: Path,
+    model_paths: list[Path],
+    output_path: Path,
+    task_type: str | None,
+    attachment_paths: dict[str, Path] | None = None,
+    available_columns: list[str] | None = None,
 ) -> list[str]:
     if req.uncertainty_method != "none":
         allowed = UNCERTAINTY_BY_TASK.get(task_type or "", set())
@@ -144,4 +255,8 @@ def build_predict_argv(
         argv += ["--uncertainty-method", req.uncertainty_method]
     if req.drop_extra_columns:
         argv.append("--drop-extra-columns")
+
+    argv += build_featurization_argv(
+        req.featurization, attachment_paths or {}, available_columns
+    )
     return argv

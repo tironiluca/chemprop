@@ -1,4 +1,4 @@
-export type JobKind = 'train' | 'predict';
+export type JobKind = 'train' | 'predict' | 'hpopt';
 export type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 export interface Dataset {
@@ -24,19 +24,72 @@ export interface TablePreview {
   rows: (string | number | null)[][];
 }
 
+export type AttachmentKind =
+  | 'descriptors'
+  | 'atom_features'
+  | 'atom_descriptors'
+  | 'bond_features'
+  | 'bond_descriptors';
+
+export interface Attachment {
+  id: string;
+  dataset_id: string;
+  kind: AttachmentKind;
+  filename: string;
+  n_rows: number;
+  n_features: number | null;
+  created_at: string;
+}
+
 export interface DatasetDetail extends Dataset {
   preview: TablePreview;
   profile: ColumnProfile[];
+  attachments: Attachment[];
+}
+
+/** Extra descriptors and features layered on top of the learned representation. */
+export interface Featurization {
+  molecule_featurizers: string[];
+  descriptors_columns: string[];
+  /** attachment kind -> attachment id */
+  attachments: Partial<Record<AttachmentKind, string>>;
+  no_descriptor_scaling: boolean;
+  no_atom_feature_scaling: boolean;
+  no_atom_descriptor_scaling: boolean;
+  no_bond_feature_scaling: boolean;
+  no_bond_descriptor_scaling: boolean;
+}
+
+export function emptyFeaturization(): Featurization {
+  return {
+    molecule_featurizers: [],
+    descriptors_columns: [],
+    attachments: {},
+    no_descriptor_scaling: false,
+    no_atom_feature_scaling: false,
+    no_atom_descriptor_scaling: false,
+    no_bond_feature_scaling: false,
+    no_bond_descriptor_scaling: false,
+  };
+}
+
+export function isFeaturized(f: Featurization): boolean {
+  return (
+    f.molecule_featurizers.length > 0 ||
+    f.descriptors_columns.length > 0 ||
+    Object.keys(f.attachments).length > 0
+  );
 }
 
 export interface ModelRecord {
   id: string;
   name: string;
-  source: 'trained' | 'uploaded';
+  source: 'trained' | 'uploaded' | 'hpopt';
   task_type: string | null;
   smiles_columns: string[];
   target_columns: string[];
   n_models: number;
+  featurization: Featurization | null;
   test_metrics: Record<string, number> | null;
   train_job_id: string | null;
   created_at: string;
@@ -91,6 +144,12 @@ export interface TrainingResults {
   curves: { model: string; epochs: EpochPoint[] }[];
 }
 
+export interface AttachmentKindInfo {
+  kind: AttachmentKind;
+  label: string;
+  per_datapoint: boolean;
+}
+
 export interface Meta {
   chemprop_version: string;
   task_types: string[];
@@ -98,6 +157,12 @@ export interface Meta {
   uncertainty_by_task: Record<string, string[]>;
   split_types: string[];
   aggregations: string[];
+  molecule_featurizers: string[];
+  attachment_kinds: AttachmentKindInfo[];
+  search_parameters: string[];
+  search_algorithms: string[];
+  trial_schedulers: string[];
+  hpopt_available: boolean;
   max_upload_mb: number;
   job_slots: number;
 }
@@ -139,6 +204,42 @@ export interface TrainRequest {
   metrics: string[];
   num_workers: number;
   save_test_predictions: boolean;
+  featurization: Featurization;
+}
+
+export interface HpoptRequest extends TrainRequest {
+  search_parameter_keywords: string[];
+  raytune_num_samples: number;
+  raytune_search_algorithm: string;
+  raytune_trial_scheduler: string;
+  raytune_num_cpus: number | null;
+  raytune_num_gpus: number | null;
+  raytune_max_concurrent_trials: number | null;
+  raytune_grace_period: number;
+  raytune_reduction_factor: number;
+  hyperopt_n_initial_points: number | null;
+  hyperopt_random_state_seed: number | null;
+}
+
+export interface HpoptTrial {
+  rank: number;
+  trial_id: string;
+  metric: number;
+  iterations: number | null;
+  seconds: number | null;
+  params: Record<string, string | number | boolean | null>;
+}
+
+export interface HpoptResults {
+  job: Job;
+  model_id: string | null;
+  n_requested: number | null;
+  tracking_metric: string;
+  n_trials: number;
+  n_complete: number;
+  searched_parameters: string[];
+  best_config: Record<string, unknown>;
+  trials: HpoptTrial[];
 }
 
 export interface PredictRequest {
@@ -150,4 +251,5 @@ export interface PredictRequest {
   batch_size: number;
   num_workers: number;
   drop_extra_columns: boolean;
+  featurization: Featurization;
 }

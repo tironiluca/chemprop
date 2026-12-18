@@ -53,19 +53,20 @@ export function paddedExtent(values: number[], pad = 0.05): [number, number] {
   return [min - margin, max + margin];
 }
 
-/** Axis labels: full numbers under 10,000, compact above, one style per axis. */
+/** Axis labels: full numbers under 10,000, compact above, one style per axis.
+ *
+ * The number of decimals comes from the span, not from each value's own magnitude: a narrow
+ * window high up the axis (val_loss 1.26 to 1.31) still needs labels that differ from each other.
+ */
 export function formatTick(value: number, domainSpan: number): string {
   const abs = Math.abs(value);
   if (abs >= 10000) {
     return `${(value / 1000).toFixed(0)}K`;
   }
-  if (domainSpan < 0.1) {
-    return value.toPrecision(2);
-  }
-  if (domainSpan < 10) {
-    return value.toFixed(2).replace(/\.?0+$/, '') || '0';
-  }
-  return value.toFixed(abs < 100 ? 1 : 0).replace(/\.0$/, '');
+  const step = Math.abs(domainSpan) / 5 || 1;
+  const decimals = Math.min(10, Math.max(0, Math.ceil(-Math.log10(step)) + 1));
+  const text = value.toFixed(decimals);
+  return decimals ? text.replace(/\.?0+$/, '') || '0' : text;
 }
 
 export function formatValue(value: number | null | undefined, digits = 4): string {

@@ -3,13 +3,25 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { ApiService } from '../../core/api.service';
-import { Dataset, DatasetDetail, Meta, ModelRecord, PredictRequest } from '../../core/api.types';
+import {
+  Attachment,
+  AttachmentKind,
+  Dataset,
+  DatasetDetail,
+  Featurization,
+  Meta,
+  ModelRecord,
+  PredictRequest,
+  emptyFeaturization,
+  isFeaturized,
+} from '../../core/api.types';
 import { ColumnPicker } from '../../shared/column-picker';
+import { FeaturizationPanel } from '../../shared/featurization-panel';
 
 @Component({
   selector: 'app-predict',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, RouterLink, ColumnPicker],
+  imports: [FormsModule, RouterLink, ColumnPicker, FeaturizationPanel],
   template: `
     <form class="stack" (submit)="submit($event)">
       <header class="page-head">
@@ -106,6 +118,29 @@ import { ColumnPicker } from '../../shared/column-picker';
           }
         </section>
 
+        @if (modelFeaturized() && detail(); as d) {
+          <section class="card stack">
+            <div class="card__title">
+              <h2>Featurization</h2>
+              <p class="subtitle">
+                Fixed by the model: it can only read inputs built the way it was trained. Attach
+                the matching files for this dataset.
+              </p>
+            </div>
+            <app-featurization-panel
+              [datasetId]="detail()!.id"
+              [profile]="detail()!.profile"
+              [usedColumns]="smilesColumns()"
+              [featurizers]="meta()?.molecule_featurizers ?? []"
+              [kinds]="meta()?.attachment_kinds ?? []"
+              [required]="requiredAttachments()"
+              [locked]="true"
+              [(attachments)]="attachments"
+              [(value)]="featurization"
+            />
+          </section>
+        }
+
         @if (problems().length) {
           <section class="banner">
             <div>
@@ -194,9 +229,22 @@ export class PredictPage {
   protected readonly uncertainty = signal('none');
   protected readonly batchSize = signal(64);
   protected readonly dropExtra = signal(false);
+  protected readonly featurization = signal<Featurization>(emptyFeaturization());
+  protected readonly attachments = signal<Attachment[]>([]);
 
   protected readonly selectedModel = computed(() =>
     this.models().find((m) => m.id === this.modelId()),
+  );
+
+  protected readonly modelFeaturized = computed(() => {
+    const stored = this.selectedModel()?.featurization;
+    return stored ? isFeaturized(stored) : false;
+  });
+
+  /** Attachment kinds the model was trained with; the prediction set must supply them too. */
+  protected readonly requiredAttachments = computed(
+    () =>
+      Object.keys(this.selectedModel()?.featurization?.attachments ?? {}) as AttachmentKind[],
   );
 
   protected readonly uncertaintyOptions = computed(() => {
@@ -216,6 +264,19 @@ export class PredictPage {
     const expected = this.selectedModel()?.smiles_columns.length ?? 0;
     if (expected && this.smilesColumns().length !== expected) {
       out.push(`This model expects ${expected} SMILES column(s).`);
+    }
+    for (const kind of this.requiredAttachments()) {
+      if (!this.featurization().attachments[kind]) {
+        out.push(`Attach the ${kind.replace('_', ' ')} file for this dataset.`);
+      }
+    }
+    const missingColumns = this.featurization().descriptors_columns.filter(
+      (c) => !(this.detail()?.columns ?? []).includes(c),
+    );
+    if (this.detail() && missingColumns.length) {
+      out.push(
+        `This dataset has no column(s) named ${missingColumns.join(', ')}, which the model needs.`,
+      );
     }
     return out;
   });
@@ -260,11 +321,23 @@ export class PredictPage {
       this.api.dataset(id).subscribe({
         next: (d) => {
           this.detail.set(d);
+          this.attachments.set(d.attachments);
           const smiles = d.profile.find((c) => c.looks_like_smiles);
           this.smilesColumns.set(smiles ? [smiles.name] : []);
         },
         error: (e: Error) => this.error.set(e.message),
       });
+    });
+
+    // The featurization is the model's, not the user's: copy it over, minus the attachment ids,
+    // which point at the training dataset's files and have to be re-chosen for this one.
+    effect(() => {
+      const stored = this.selectedModel()?.featurization;
+      // Touch the dataset too, so switching datasets clears the stale attachment choices.
+      this.datasetId();
+      this.featurization.set(
+        stored ? { ...stored, attachments: {} } : emptyFeaturization(),
+      );
     });
 
     // Keep the uncertainty choice valid when the model changes.
@@ -286,6 +359,7 @@ export class PredictPage {
       batch_size: this.batchSize(),
       num_workers: 0,
       drop_extra_columns: this.dropExtra(),
+      featurization: this.featurization(),
     };
   }
 

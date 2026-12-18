@@ -8,6 +8,9 @@
 #
 # CPU only. For GPU training, install the CUDA build of torch in the runtime stage and start the
 # container with `--gpus all`.
+#
+# Hyperparameter search needs Ray Tune, which is a large dependency. It is installed by default;
+# leave it out with `--build-arg INSTALL_HPOPT=false` and the UI hides the search mode.
 
 # --- stage 1: build the Angular bundle -------------------------------------------------------
 FROM node:22-slim AS frontend
@@ -40,9 +43,14 @@ COPY web/backend/requirements.txt ./requirements.txt
 RUN pip install -r requirements.txt
 
 # Install chemprop itself from this checkout, so the UI and the CLI are always the same version.
+ARG INSTALL_HPOPT=true
 COPY pyproject.toml README.md LICENSE.txt ./chemprop-src/
 COPY chemprop ./chemprop-src/chemprop
-RUN pip install ./chemprop-src
+RUN if [ "$INSTALL_HPOPT" = "true" ]; then \
+        pip install "./chemprop-src[hpopt]"; \
+    else \
+        pip install ./chemprop-src; \
+    fi
 
 COPY web/backend/app ./app
 COPY --from=frontend /build/dist/frontend/browser ./static

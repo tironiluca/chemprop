@@ -56,7 +56,7 @@ import { StatusBadge } from '../../shared/ui';
                 @for (job of visible(); track job.id) {
                   <tr>
                     <td><a [routerLink]="['/jobs', job.id]">{{ job.name }}</a></td>
-                    <td><span class="pill">{{ job.kind }}</span></td>
+                    <td><span class="pill">{{ job.kind === 'hpopt' ? 'search' : job.kind }}</span></td>
                     <td><app-status-badge [status]="job.status" /></td>
                     <td>{{ job.created_at | date: 'short' }}</td>
                     <td>{{ job.finished_at ? (job.finished_at | date: 'short') : '—' }}</td>
@@ -94,6 +94,7 @@ export class JobsPage {
     { label: 'All', value: 'all' },
     { label: 'Training', value: 'train' },
     { label: 'Prediction', value: 'predict' },
+    { label: 'Search', value: 'hpopt' },
   ];
 
   protected readonly jobs = signal<Job[]>([]);

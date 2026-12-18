@@ -3,8 +3,41 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
 import { ApiService } from '../../core/api.service';
-import { Dataset, DatasetDetail, Meta, TrainRequest } from '../../core/api.types';
+import {
+  Attachment,
+  Dataset,
+  DatasetDetail,
+  Featurization,
+  HpoptRequest,
+  Meta,
+  TrainRequest,
+  emptyFeaturization,
+  isFeaturized,
+} from '../../core/api.types';
 import { ColumnPicker } from '../../shared/column-picker';
+import { FeaturizationPanel } from '../../shared/featurization-panel';
+
+/** What each `--search-parameter-keywords` value covers, in the order the form lists them. */
+const SEARCH_PARAMETER_LABELS: Record<string, string> = {
+  basic: 'depth, dropout, FFN size, message size',
+  learning_rate: 'initial, max and final learning rate',
+  all: 'everything below',
+  activation: 'activation function',
+  aggregation: 'aggregation function',
+  aggregation_norm: 'aggregation norm',
+  batch_size: 'batch size',
+  depth: 'message-passing depth',
+  dropout: 'dropout',
+  ffn_hidden_dim: 'FFN hidden size',
+  ffn_num_layers: 'FFN layers',
+  final_lr: 'final learning rate',
+  final_lr_ratio: 'final learning-rate ratio',
+  init_lr: 'initial learning rate',
+  init_lr_ratio: 'initial learning-rate ratio',
+  max_lr: 'max learning rate',
+  message_hidden_dim: 'message hidden size',
+  warmup_epochs: 'warm-up epochs',
+};
 
 const TASK_LABELS: Record<string, string> = {
   regression: 'Regression',
@@ -20,7 +53,7 @@ const TASK_LABELS: Record<string, string> = {
 @Component({
   selector: 'app-train',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [FormsModule, RouterLink, ColumnPicker],
+  imports: [FormsModule, RouterLink, ColumnPicker, FeaturizationPanel],
   templateUrl: './train.html',
   styleUrl: './train.scss',
 })
@@ -30,6 +63,7 @@ export class TrainPage {
   private readonly route = inject(ActivatedRoute);
 
   protected readonly taskLabels = TASK_LABELS;
+  protected readonly searchParameterLabels = SEARCH_PARAMETER_LABELS;
   protected readonly datasets = signal<Dataset[]>([]);
   protected readonly detail = signal<DatasetDetail | null>(null);
   protected readonly meta = signal<Meta | null>(null);
@@ -38,6 +72,10 @@ export class TrainPage {
   protected readonly preview = signal<string[]>([]);
   protected readonly previewError = signal('');
   protected readonly showAdvanced = signal(false);
+  protected readonly showFeaturization = signal(false);
+
+  /** 'train' runs one model; 'search' runs `chemprop hpopt` over a space of them. */
+  protected readonly mode = signal<'train' | 'search'>('train');
 
   // form state
   protected readonly datasetId = signal('');
@@ -72,11 +110,45 @@ export class TrainPage {
   protected readonly dataSeed = signal(0);
   protected readonly numWorkers = signal(0);
 
+  protected readonly featurization = signal<Featurization>(emptyFeaturization());
+  protected readonly attachments = signal<Attachment[]>([]);
+
+  // hyperparameter search
+  protected readonly searchParameters = signal<string[]>(['basic']);
+  protected readonly numSamples = signal(10);
+  protected readonly searchAlgorithm = signal('hyperopt');
+  protected readonly trialScheduler = signal('FIFO');
+  protected readonly gracePeriod = signal(10);
+  protected readonly reductionFactor = signal(2);
+  protected readonly maxConcurrentTrials = signal<number | null>(null);
+  protected readonly numCpus = signal<number | null>(null);
+
   protected readonly availableMetrics = computed(
     () => this.meta()?.metrics_by_task[this.taskType()] ?? [],
   );
 
   protected readonly isMulticlass = computed(() => this.taskType().startsWith('multiclass'));
+
+  protected readonly searching = computed(() => this.mode() === 'search');
+
+  protected readonly featurized = computed(() => isFeaturized(this.featurization()));
+
+  protected readonly featurizationChips = computed(() => {
+    const f = this.featurization();
+    return [
+      ...f.molecule_featurizers,
+      ...f.descriptors_columns,
+      ...Object.keys(f.attachments).map((k) => `${k.replace('_', ' ')} file`),
+    ];
+  });
+
+  protected readonly usedColumns = computed(() => [
+    ...this.smilesColumns(),
+    ...this.targetColumns(),
+  ]);
+
+  /** 'all' already covers the rest, so the individual boxes would only be misleading. */
+  protected readonly searchAll = computed(() => this.searchParameters().includes('all'));
 
   protected readonly splitSum = computed(
     () => Math.round((this.splitTrain() + this.splitVal() + this.splitTest()) * 1000) / 1000,
@@ -95,6 +167,22 @@ export class TrainPage {
     if (this.splitTrain() <= 0) out.push('The training split must be greater than 0.');
     if (this.epochs() <= this.warmupEpochs())
       out.push(`Epochs (${this.epochs()}) must be greater than warm-up epochs (${this.warmupEpochs()}).`);
+    const overlapDescriptors = this.featurization().descriptors_columns.filter((c) =>
+      this.usedColumns().includes(c),
+    );
+    if (overlapDescriptors.length)
+      out.push(
+        `A column cannot be both a descriptor and a SMILES or target column: ${overlapDescriptors.join(', ')}.`,
+      );
+    if (this.searching()) {
+      if (!this.searchParameters().length) out.push('Choose at least one parameter to search.');
+      if (this.trialScheduler() === 'AsyncHyperBand' && this.gracePeriod() > this.epochs())
+        out.push(
+          `The grace period (${this.gracePeriod()}) must not exceed the number of epochs (${this.epochs()}).`,
+        );
+      if (this.meta() && !this.meta()!.hpopt_available)
+        out.push('This server has no Ray Tune, so hyperparameter search is unavailable.');
+    }
     return out;
   });
 
@@ -124,6 +212,9 @@ export class TrainPage {
       this.api.dataset(id).subscribe({
         next: (d) => {
           this.detail.set(d);
+          this.attachments.set(d.attachments);
+          // Attachments belong to one dataset, so a switch invalidates every choice made here.
+          this.featurization.set(emptyFeaturization());
           const smiles = d.profile.find((c) => c.looks_like_smiles);
           this.smilesColumns.set(smiles ? [smiles.name] : []);
           this.targetColumns.set([]);
@@ -143,6 +234,19 @@ export class TrainPage {
         this.metrics.set(kept);
       }
     });
+  }
+
+  protected toggleSearchParameter(name: string): void {
+    const current = this.searchParameters();
+    this.searchParameters.set(
+      current.includes(name) ? current.filter((p) => p !== name) : [...current, name],
+    );
+  }
+
+  protected setMode(mode: 'train' | 'search'): void {
+    this.mode.set(mode);
+    this.preview.set([]);
+    this.previewError.set('');
   }
 
   protected toggleMetric(metric: string): void {
@@ -181,13 +285,34 @@ export class TrainPage {
       metrics: this.metrics(),
       num_workers: this.numWorkers(),
       save_test_predictions: true,
+      featurization: this.featurization(),
+    };
+  }
+
+  private searchRequest(): HpoptRequest {
+    return {
+      ...this.request(),
+      search_parameter_keywords: this.searchParameters(),
+      raytune_num_samples: this.numSamples(),
+      raytune_search_algorithm: this.searchAlgorithm(),
+      raytune_trial_scheduler: this.trialScheduler(),
+      raytune_num_cpus: this.numCpus(),
+      raytune_num_gpus: null,
+      raytune_max_concurrent_trials: this.maxConcurrentTrials(),
+      raytune_grace_period: this.gracePeriod(),
+      raytune_reduction_factor: this.reductionFactor(),
+      hyperopt_n_initial_points: null,
+      hyperopt_random_state_seed: null,
     };
   }
 
   protected showCommand(): void {
     this.previewError.set('');
     this.preview.set([]);
-    this.api.previewTrain(this.request()).subscribe({
+    const request$ = this.searching()
+      ? this.api.previewHpopt(this.searchRequest())
+      : this.api.previewTrain(this.request());
+    request$.subscribe({
       next: (r) => this.preview.set(r.argv),
       error: (e: Error) => this.previewError.set(e.message),
     });
@@ -200,7 +325,10 @@ export class TrainPage {
     }
     this.error.set('');
     this.submitting.set(true);
-    this.api.submitTrain(this.request()).subscribe({
+    const submit$ = this.searching()
+      ? this.api.submitHpopt(this.searchRequest())
+      : this.api.submitTrain(this.request());
+    submit$.subscribe({
       next: (job) => this.router.navigate(['/jobs', job.id]),
       error: (e: Error) => {
         this.submitting.set(false);

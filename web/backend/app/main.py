@@ -16,13 +16,26 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from . import attachments as att
 from . import datasets as ds
 from . import results as rs
-from .commands import UNCERTAINTY_BY_TASK, allowed_metrics, build_predict_argv, build_train_argv
+from .commands import (
+    UNCERTAINTY_BY_TASK,
+    allowed_metrics,
+    build_hpopt_argv,
+    build_predict_argv,
+    build_train_argv,
+)
 from .config import Settings
 from .db import Database, new_id, now
 from .runner import JobRunner
-from .schemas import PredictRequest, TrainRequest
+from .schemas import (
+    SEARCH_PARAMETER_KEYWORDS,
+    Featurization,
+    HpoptRequest,
+    PredictRequest,
+    TrainRequest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,19 +55,25 @@ def safe_filename(name: str, fallback: str = "upload.csv") -> str:
 
 
 def on_job_finish(job: dict[str, Any], returncode: int) -> None:
-    """Register a model after a successful training run."""
-    if job["kind"] != "train" or job["status"] != "succeeded":
+    """Register a model after a successful training run or hyperparameter search."""
+    if job["status"] != "succeeded" or job["kind"] not in {"train", "hpopt"}:
         return
     work_dir = Path(job["work_dir"])
     out_dir = work_dir / "output"
-    checkpoints = sorted(out_dir.rglob("best.pt"))
+
+    if job["kind"] == "hpopt":
+        # The search writes one checkpoint: the best trial's. It is a Lightning .ckpt, which
+        # `chemprop predict --model-paths` accepts alongside .pt files.
+        checkpoints = [p for p in [out_dir / "best_checkpoint.ckpt"] if p.exists()]
+        missing = "The search finished but no best_checkpoint.ckpt was written"
+        source = "hpopt"
+    else:
+        checkpoints = sorted(out_dir.rglob("best.pt"))
+        missing = "Training finished but no best.pt checkpoint was written"
+        source = "trained"
+
     if not checkpoints:
-        db.update(
-            "jobs",
-            job["id"],
-            status="failed",
-            error="Training finished but no best.pt checkpoint was written",
-        )
+        db.update("jobs", job["id"], status="failed", error=missing)
         return
 
     log_text = JobRunner.read_log(work_dir, tail=0)
@@ -65,12 +84,16 @@ def on_job_finish(job: dict[str, Any], returncode: int) -> None:
         {
             "id": new_id(),
             "name": job["name"],
-            "path": str(out_dir),
-            "source": "trained",
+            # A trained run can hold an ensemble, so the model points at the directory; the search
+            # produces exactly one file and points straight at it.
+            "path": str(checkpoints[0] if job["kind"] == "hpopt" else out_dir),
+            "source": source,
             "task_type": params.get("task_type"),
             "smiles_columns": params.get("smiles_columns", []),
             "target_columns": params.get("target_columns", []),
             "n_models": len(checkpoints),
+            # Predictions have to repeat the training featurization, so it travels with the model.
+            "featurization": params.get("featurization") or None,
             "test_metrics": metrics or None,
             "train_job_id": job["id"],
             "created_at": now(),
@@ -163,9 +186,43 @@ async def meta() -> dict[str, Any]:
             "kmeans",
         ],
         "aggregations": ["mean", "sum", "norm"],
+        "molecule_featurizers": [
+            "rdkit_2d",
+            "v1_rdkit_2d",
+            "v1_rdkit_2d_normalized",
+            "morgan_binary",
+            "morgan_count",
+            "charge",
+        ],
+        "attachment_kinds": [
+            {"kind": k, "label": v, "per_datapoint": k in att.PER_DATAPOINT_KINDS}
+            for k, v in att.KIND_LABELS.items()
+        ],
+        "search_parameters": list(SEARCH_PARAMETER_KEYWORDS),
+        "search_algorithms": sorted(_available_search_algorithms()),
+        "trial_schedulers": ["FIFO", "AsyncHyperBand"],
+        "hpopt_available": _hpopt_available(),
         "max_upload_mb": settings.max_upload_mb,
         "job_slots": settings.max_concurrent_jobs,
     }
+
+
+def _hpopt_available() -> bool:
+    """``chemprop hpopt`` needs Ray Tune, which is an optional extra."""
+    from importlib.util import find_spec
+
+    return find_spec("ray") is not None
+
+
+def _available_search_algorithms() -> set[str]:
+    from importlib.util import find_spec
+
+    algorithms = {"random"}
+    if find_spec("hyperopt") is not None:
+        algorithms.add("hyperopt")
+    if find_spec("optuna") is not None:
+        algorithms.add("optuna")
+    return algorithms
 
 
 @api.get("/stats")
@@ -233,7 +290,12 @@ async def get_dataset(dataset_id: str) -> dict[str, Any]:
     path = Path(dataset["path"])
     if not path.exists():
         raise HTTPException(status_code=410, detail="The dataset file is missing from disk")
-    return {**dataset, "preview": ds.preview(path), "profile": ds.profile_columns(path)}
+    return {
+        **dataset,
+        "preview": ds.preview(path),
+        "profile": ds.profile_columns(path),
+        "attachments": db.list("attachments", "dataset_id = ?", (dataset_id,)),
+    }
 
 
 @api.delete("/datasets/{dataset_id}", status_code=204)
@@ -242,7 +304,84 @@ async def delete_dataset(dataset_id: str) -> Response:
     if dataset is None:
         raise HTTPException(status_code=404, detail="Dataset not found")
     shutil.rmtree(Path(dataset["path"]).parent, ignore_errors=True)
+    for attachment in db.list("attachments", "dataset_id = ?", (dataset_id,)):
+        db.delete("attachments", attachment["id"])
     db.delete("datasets", dataset_id)
+    return Response(status_code=204)
+
+
+# --- descriptor and feature attachments ------------------------------------------------------
+@api.get("/datasets/{dataset_id}/attachments")
+async def list_attachments(dataset_id: str) -> list[dict[str, Any]]:
+    if db.get("datasets", dataset_id) is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    return db.list("attachments", "dataset_id = ?", (dataset_id,))
+
+
+@api.post("/datasets/{dataset_id}/attachments", status_code=201)
+async def upload_attachment(
+    dataset_id: str, file: UploadFile = File(...), kind: str = Form(...)
+) -> dict[str, Any]:
+    """Attach a .npz of extra descriptors or atom/bond features to a dataset.
+
+    The file is checked against the dataset's row count here, because a mismatch otherwise
+    surfaces much later as an unreadable error from inside featurization.
+    """
+    dataset = db.get("datasets", dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    if kind not in att.KIND_LABELS:
+        raise HTTPException(status_code=422, detail=f"Unknown attachment kind '{kind}'")
+
+    filename = safe_filename(file.filename or "", "features.npz")
+    if not filename.lower().endswith(".npz"):
+        raise HTTPException(status_code=422, detail="Expected a .npz file saved with np.savez")
+
+    attachment_id = new_id()
+    dest_dir = Path(dataset["path"]).parent / "attachments" / attachment_id
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / filename
+    limit = settings.max_upload_mb * 1024 * 1024
+    written = 0
+    try:
+        with dest.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                written += len(chunk)
+                if written > limit:
+                    raise HTTPException(
+                        status_code=413, detail=f"File is larger than {settings.max_upload_mb} MB"
+                    )
+                out.write(chunk)
+        info = att.inspect_npz(dest, kind, dataset["n_rows"])
+    except att.AttachmentError as e:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except Exception:
+        shutil.rmtree(dest_dir, ignore_errors=True)
+        raise
+
+    return db.insert(
+        "attachments",
+        {
+            "id": attachment_id,
+            "dataset_id": dataset_id,
+            "kind": kind,
+            "filename": filename,
+            "path": str(dest),
+            "n_rows": info.n_rows,
+            "n_features": info.n_features,
+            "created_at": now(),
+        },
+    )
+
+
+@api.delete("/attachments/{attachment_id}", status_code=204)
+async def delete_attachment(attachment_id: str) -> Response:
+    attachment = db.get("attachments", attachment_id)
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    shutil.rmtree(Path(attachment["path"]).parent, ignore_errors=True)
+    db.delete("attachments", attachment_id)
     return Response(status_code=204)
 
 
@@ -427,6 +566,29 @@ async def job_results(job_id: str) -> Any:
     }
 
 
+@api.get("/jobs/{job_id}/hpopt")
+async def job_hpopt_results(job_id: str) -> Any:
+    """The trials table and the winning configuration from a finished search."""
+    job = db.get("jobs", job_id)
+    if job is None or job["kind"] != "hpopt":
+        raise HTTPException(status_code=404, detail="Hyperparameter search not found")
+    if job["status"] != "succeeded":
+        raise HTTPException(status_code=409, detail=f"The search is {job['status']}")
+    model = next(iter(db.list("models", "train_job_id = ?", (job_id,))), None)
+    try:
+        results = rs.hpopt_results(Path(job["work_dir"]) / "output")
+    except rs.ResultsError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    # Ray records only the trials that finished, so a search can succeed with fewer rows than
+    # samples asked for. The UI says so rather than quietly showing a shorter table.
+    return {
+        "job": job,
+        "model_id": (model or {}).get("id"),
+        "n_requested": job["params"].get("raytune_num_samples"),
+        **results,
+    }
+
+
 def parse_progress(log_tail: str) -> dict[str, Any]:
     """Best-effort epoch counter pulled from the Lightning log lines."""
     epochs = re.findall(r"[Ee]poch[ =:]+(\d+)", log_tail)
@@ -445,6 +607,66 @@ def _validate_columns(dataset: dict[str, Any], *groups: list[str]) -> None:
             )
 
 
+def _resolve_attachments(feat: Featurization, dataset: dict[str, Any]) -> dict[str, Path]:
+    """Map each chosen attachment to its file, refusing ones from another dataset."""
+    paths: dict[str, Path] = {}
+    for kind, attachment_id in feat.attachments.items():
+        attachment = db.get("attachments", attachment_id)
+        if attachment is None:
+            raise HTTPException(status_code=404, detail=f"No uploaded {kind} file with that id")
+        if attachment["dataset_id"] != dataset["id"]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"The {att.KIND_LABELS[kind]} file belongs to a different dataset",
+            )
+        if attachment["kind"] != kind:
+            raise HTTPException(
+                status_code=422,
+                detail=f"That file holds {att.KIND_LABELS[attachment['kind']]}, not "
+                f"{att.KIND_LABELS[kind]}",
+            )
+        path = Path(attachment["path"])
+        if not path.exists():
+            raise HTTPException(status_code=410, detail=f"The {kind} file is missing from disk")
+        paths[kind] = path.resolve()
+    return paths
+
+
+def _check_featurization_matches_model(req: PredictRequest, model: dict[str, Any]) -> None:
+    """A model only makes sense on inputs featurized the way it was trained."""
+    trained = Featurization(**(model.get("featurization") or {}))
+    asked = req.featurization
+
+    if sorted(trained.molecule_featurizers) != sorted(asked.molecule_featurizers):
+        raise HTTPException(
+            status_code=422,
+            detail="This model was trained with molecule featurizers "
+            f"[{', '.join(trained.molecule_featurizers) or 'none'}], so predictions must use the "
+            "same ones",
+        )
+    if sorted(trained.descriptors_columns) != sorted(asked.descriptors_columns):
+        raise HTTPException(
+            status_code=422,
+            detail="This model was trained on descriptor columns "
+            f"[{', '.join(trained.descriptors_columns) or 'none'}], so the prediction set must "
+            "supply columns with the same names",
+        )
+    missing = sorted(set(trained.attachments) - set(asked.attachments))
+    if missing:
+        labels = ", ".join(att.KIND_LABELS[k] for k in missing)
+        raise HTTPException(
+            status_code=422,
+            detail=f"This model was trained with {labels}; attach the matching file(s) for the "
+            "prediction set",
+        )
+    extra = sorted(set(asked.attachments) - set(trained.attachments))
+    if extra:
+        labels = ", ".join(att.KIND_LABELS[k] for k in extra)
+        raise HTTPException(
+            status_code=422, detail=f"This model was not trained with {labels}"
+        )
+
+
 @api.post("/train", status_code=201)
 async def submit_train(req: TrainRequest, dry_run: bool = False) -> dict[str, Any]:
     """Queue a training run. With ``dry_run`` only the command is built and returned."""
@@ -458,10 +680,18 @@ async def submit_train(req: TrainRequest, dry_run: bool = False) -> dict[str, An
             status_code=422, detail=f"A column cannot be both SMILES and target: {', '.join(overlap)}"
         )
 
+    attachment_paths = _resolve_attachments(req.featurization, dataset)
+
     job_id = new_id()
     work_dir = settings.jobs_dir / job_id
     try:
-        argv = build_train_argv(req, Path(dataset["path"]).resolve(), (work_dir / "output").resolve())
+        argv = build_train_argv(
+            req,
+            Path(dataset["path"]).resolve(),
+            (work_dir / "output").resolve(),
+            attachment_paths,
+            dataset["columns"],
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if dry_run:
@@ -473,6 +703,68 @@ async def submit_train(req: TrainRequest, dry_run: bool = False) -> dict[str, An
         {
             "id": job_id,
             "kind": "train",
+            "name": req.name.strip(),
+            "status": "queued",
+            "params": req.model_dump(),
+            "argv": argv,
+            "work_dir": str(work_dir),
+            "dataset_id": dataset["id"],
+            "model_id": None,
+            "error": None,
+            "created_at": now(),
+            "started_at": None,
+            "finished_at": None,
+        },
+    )
+
+
+@api.post("/hpopt", status_code=201)
+async def submit_hpopt(req: HpoptRequest, dry_run: bool = False) -> dict[str, Any]:
+    """Queue a hyperparameter search. With ``dry_run`` only the command is built and returned."""
+    if not _hpopt_available():
+        raise HTTPException(
+            status_code=503,
+            detail="Hyperparameter search needs Ray Tune. Install the extras with "
+            "`pip install 'chemprop[hpopt]'` and restart.",
+        )
+    if req.raytune_search_algorithm not in _available_search_algorithms():
+        raise HTTPException(
+            status_code=503,
+            detail=f"The '{req.raytune_search_algorithm}' search algorithm is not installed",
+        )
+
+    dataset = db.get("datasets", req.dataset_id)
+    if dataset is None:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    _validate_columns(dataset, req.smiles_columns, req.target_columns)
+    overlap = set(req.smiles_columns) & set(req.target_columns)
+    if overlap:
+        raise HTTPException(
+            status_code=422, detail=f"A column cannot be both SMILES and target: {', '.join(overlap)}"
+        )
+    attachment_paths = _resolve_attachments(req.featurization, dataset)
+
+    job_id = new_id()
+    work_dir = settings.jobs_dir / job_id
+    try:
+        argv = build_hpopt_argv(
+            req,
+            Path(dataset["path"]).resolve(),
+            (work_dir / "output").resolve(),
+            attachment_paths,
+            dataset["columns"],
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    if dry_run:
+        return {"argv": argv}
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    return db.insert(
+        "jobs",
+        {
+            "id": job_id,
+            "kind": "hpopt",
             "name": req.name.strip(),
             "status": "queued",
             "params": req.model_dump(),
@@ -515,6 +807,9 @@ async def submit_predict(req: PredictRequest, dry_run: bool = False) -> dict[str
             detail=f"This model expects {expected} SMILES column(s), got {len(req.smiles_columns)}",
         )
 
+    _check_featurization_matches_model(req, model)
+    attachment_paths = _resolve_attachments(req.featurization, dataset)
+
     job_id = new_id()
     work_dir = settings.jobs_dir / job_id
     try:
@@ -524,6 +819,8 @@ async def submit_predict(req: PredictRequest, dry_run: bool = False) -> dict[str
             [p.resolve() for p in checkpoints],
             (work_dir / "predictions.csv").resolve(),
             model["task_type"],
+            attachment_paths,
+            dataset["columns"],
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e

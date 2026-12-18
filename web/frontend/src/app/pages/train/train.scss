@@ -53,3 +53,89 @@
   overflow-wrap: anywhere;
   line-height: 1.6;
 }
+
+/* --- run mode ------------------------------------------------------------------------- */
+.modes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.mode {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  text-align: left;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-1);
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.mode:disabled {
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+
+/* The chosen mode is marked by its border and a left rule, not by colour alone. */
+.mode--on {
+  border-color: var(--series-1);
+  box-shadow: inset 3px 0 0 var(--series-1);
+  background: color-mix(in srgb, var(--series-1) 7%, var(--surface-1));
+}
+
+.mode__name {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.mode__hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* --- featurization and search space -------------------------------------------------- */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.feat__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.option {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.option--on {
+  border-color: var(--series-1);
+  background: color-mix(in srgb, var(--series-1) 10%, var(--surface-1));
+}
+
+.option--muted {
+  opacity: 0.5;
+}
+
+.option__name {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.option__kind {
+  font-size: 11px;
+  color: var(--text-secondary);
+}

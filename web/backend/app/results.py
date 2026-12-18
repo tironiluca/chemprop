@@ -129,3 +129,109 @@ def training_curve(output_dir: Path) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+# --- hyperparameter search -------------------------------------------------------------------
+# Ray Tune prefixes every searched hyperparameter with "config/" in its progress table.
+_CONFIG_PREFIX = "config/"
+
+
+def hpopt_results(output_dir: Path, tracking_metric: str = "val_loss") -> dict[str, Any]:
+    """Read ``best_config.toml`` and ``all_progress.csv`` from a finished search."""
+    best_config_path = output_dir / "best_config.toml"
+    progress_path = output_dir / "all_progress.csv"
+    if not progress_path.exists():
+        raise ResultsError("This search did not write all_progress.csv")
+
+    best_config: dict[str, Any] = {}
+    if best_config_path.exists():
+        best_config = _read_best_config(best_config_path)
+
+    df = pd.read_csv(progress_path)
+    if tracking_metric not in df.columns:
+        raise ResultsError(
+            f"all_progress.csv has no '{tracking_metric}' column, so the trials cannot be ranked"
+        )
+
+    searched = [c for c in df.columns if c.startswith(_CONFIG_PREFIX)]
+    # Columns whose value never changes were fixed, not searched; showing them is just noise.
+    varied = [c for c in searched if df[c].astype(str).nunique(dropna=False) > 1]
+    params = [c[len(_CONFIG_PREFIX) :] for c in (varied or searched)]
+
+    ranked = df.dropna(subset=[tracking_metric]).sort_values(tracking_metric)
+    trials: list[dict[str, Any]] = []
+    for rank, (_, row) in enumerate(ranked.iterrows(), start=1):
+        trials.append(
+            {
+                "rank": rank,
+                "trial_id": str(row.get("trial_id", rank)),
+                "metric": float(row[tracking_metric]),
+                "iterations": _opt_int(row.get("training_iteration")),
+                "seconds": _opt_float(row.get("time_total_s")),
+                "params": {
+                    p: _plain(row.get(f"{_CONFIG_PREFIX}{p}")) for p in params
+                },
+            }
+        )
+
+    return {
+        "tracking_metric": tracking_metric,
+        "n_trials": int(len(df)),
+        "n_complete": len(trials),
+        "searched_parameters": params,
+        "best_config": best_config,
+        "trials": trials,
+    }
+
+
+def _read_best_config(path: Path) -> dict[str, Any]:
+    """Read chemprop's ``best_config.toml``.
+
+    Despite the extension it is not strict TOML: chemprop writes paths and enum values bare
+    (``aggregation = mean``, ``output-dir = /data/run``), which tomllib rejects. So TOML is tried
+    first and a line-by-line reader picks up the rest, leaving unquoted values as plain strings.
+    """
+    import tomllib
+
+    text = path.read_text()
+    try:
+        return tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        pass
+
+    config: dict[str, Any] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, raw = line.partition("=")
+        key, raw = key.strip(), raw.strip()
+        if not key:
+            continue
+        try:
+            # One line at a time: a value TOML understands keeps its real type.
+            config[key] = tomllib.loads(f"v = {raw}")["v"]
+        except tomllib.TOMLDecodeError:
+            config[key] = raw
+    return config
+
+
+def _plain(value: Any) -> Any:
+    """Make a pandas cell JSON-safe without losing the distinction between a number and a word."""
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value if isinstance(value, (int, float, str, bool)) else str(value)
+
+
+def _opt_int(value: Any) -> int | None:
+    v = _plain(value)
+    return int(v) if isinstance(v, (int, float)) else None
+
+
+def _opt_float(value: Any) -> float | None:
+    v = _plain(value)
+    return float(v) if isinstance(v, (int, float)) else None

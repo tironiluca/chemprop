@@ -1,13 +1,44 @@
 <form class="stack" (submit)="submit($event)">
   <header class="page-head">
     <div class="card__title">
-      <h1>New training run</h1>
+      <h1>{{ searching() ? 'New hyperparameter search' : 'New training run' }}</h1>
       <p class="subtitle">
-        Every option here maps to a <code>chemprop train</code> flag. Defaults match the CLI.
+        Every option here maps to a
+        <code>chemprop {{ searching() ? 'hpopt' : 'train' }}</code> flag. Defaults match the CLI.
       </p>
     </div>
     <a class="btn" routerLink="/jobs">All runs</a>
   </header>
+
+  <div class="modes" role="group" aria-label="What to run">
+    <button
+      class="mode"
+      type="button"
+      [class.mode--on]="!searching()"
+      [attr.aria-pressed]="!searching()"
+      (click)="setMode('train')"
+    >
+      <span class="mode__name">Train one model</span>
+      <span class="mode__hint">Use the hyperparameters set below.</span>
+    </button>
+    <button
+      class="mode"
+      type="button"
+      [class.mode--on]="searching()"
+      [attr.aria-pressed]="searching()"
+      [disabled]="meta() !== null && !meta()!.hpopt_available"
+      (click)="setMode('search')"
+    >
+      <span class="mode__name">Search for hyperparameters</span>
+      <span class="mode__hint">
+        @if (meta() !== null && !meta()!.hpopt_available) {
+          Needs Ray Tune: install with <code>pip install 'chemprop[hpopt]'</code>.
+        } @else {
+          Train many models with Ray Tune and keep the best.
+        }
+      </span>
+    </button>
+  </div>
 
   @if (error()) {
     <div class="banner banner--error">{{ error() }}</div>
@@ -56,6 +87,48 @@
         />
       }
     </section>
+
+    @if (detail(); as d) {
+      <section class="card stack">
+        <div class="card__header">
+          <div class="card__title">
+            <h2>Featurization</h2>
+            <p class="subtitle">
+              @if (featurized()) {
+                Extra inputs alongside the molecular graph. Predictions with this model will have
+                to supply the same ones.
+              } @else {
+                Optional extra inputs alongside the molecular graph: computed descriptors, process
+                columns from the CSV, or your own feature files.
+              }
+            </p>
+          </div>
+          <button class="btn btn--sm" type="button" (click)="showFeaturization.set(!showFeaturization())">
+            {{ showFeaturization() ? 'Hide' : (featurized() ? 'Edit' : 'Add descriptors') }}
+          </button>
+        </div>
+
+        @if (featurized() && !showFeaturization()) {
+          <div class="chips">
+            @for (chip of featurizationChips(); track chip) {
+              <span class="pill">{{ chip }}</span>
+            }
+          </div>
+        }
+
+        @if (showFeaturization()) {
+          <app-featurization-panel
+            [datasetId]="d.id"
+            [profile]="d.profile"
+            [usedColumns]="usedColumns()"
+            [featurizers]="meta()?.molecule_featurizers ?? []"
+            [kinds]="meta()?.attachment_kinds ?? []"
+            [(attachments)]="attachments"
+            [(value)]="featurization"
+          />
+        }
+      </section>
+    }
 
     <section class="card stack">
       <div class="card__title">
@@ -253,6 +326,110 @@
       }
     </section>
 
+    @if (searching()) {
+      <section class="card stack">
+        <div class="card__title">
+          <h2>Search space</h2>
+          <p class="subtitle">
+            Ray Tune trains one model per trial and keeps the checkpoint with the best validation
+            loss. Everything not searched stays at the value set above.
+          </p>
+        </div>
+
+        <div class="feat__group">
+          <span class="label">Parameters to search</span>
+          <div class="chips">
+            @for (p of meta()?.search_parameters ?? []; track p) {
+              <label
+                class="option"
+                [class.option--on]="searchParameters().includes(p)"
+                [class.option--muted]="searchAll() && p !== 'all'"
+              >
+                <input
+                  type="checkbox"
+                  [checked]="searchParameters().includes(p)"
+                  (change)="toggleSearchParameter(p)"
+                />
+                <span class="option__name">{{ p }}</span>
+                <span class="option__kind">{{ searchParameterLabels[p] ?? '' }}</span>
+              </label>
+            }
+          </div>
+          @if (searchAll()) {
+            <p class="field__hint">
+              <code>all</code> covers every parameter, so the others add nothing.
+            </p>
+          }
+        </div>
+
+        <div class="form-grid">
+          <div class="field">
+            <label for="samples">Trials</label>
+            <input id="samples" name="samples" type="number" min="1" max="1000"
+              [ngModel]="numSamples()" (ngModelChange)="numSamples.set(+$event)" />
+            <p class="field__hint">
+              Models trained in total. Each one runs for up to {{ epochs() }} epochs.
+            </p>
+          </div>
+          <div class="field">
+            <label for="algo">Search algorithm</label>
+            <select id="algo" name="algo" [ngModel]="searchAlgorithm()" (ngModelChange)="searchAlgorithm.set($event)">
+              @for (a of meta()?.search_algorithms ?? []; track a) {
+                <option [value]="a">{{ a }}</option>
+              }
+            </select>
+            <p class="field__hint">
+              <code>random</code> samples blindly; the others learn from finished trials.
+            </p>
+          </div>
+          <div class="field">
+            <label for="scheduler">Trial scheduler</label>
+            <select id="scheduler" name="scheduler" [ngModel]="trialScheduler()" (ngModelChange)="trialScheduler.set($event)">
+              @for (t of meta()?.trial_schedulers ?? []; track t) {
+                <option [value]="t">{{ t }}</option>
+              }
+            </select>
+            <p class="field__hint">
+              <code>AsyncHyperBand</code> stops unpromising trials early.
+            </p>
+          </div>
+          <div class="field">
+            <label for="cpus">CPUs for Ray</label>
+            <input id="cpus" name="cpus" type="number" min="1" max="256" placeholder="all"
+              [ngModel]="numCpus()" (ngModelChange)="numCpus.set(+$event || null)" />
+            <p class="field__hint">Leave empty to let Ray use the whole machine.</p>
+          </div>
+          <div class="field">
+            <label for="concurrent">Trials to size CPUs for</label>
+            <input id="concurrent" name="concurrent" type="number" min="1" max="64" placeholder="not set"
+              [ngModel]="maxConcurrentTrials()" (ngModelChange)="maxConcurrentTrials.set(+$event || null)" />
+            <p class="field__hint">
+              Chemprop divides the CPU budget by this number to size each trial. It does not cap
+              how many trials Ray starts at once — nothing here does.
+            </p>
+          </div>
+          @if (trialScheduler() === 'AsyncHyperBand') {
+            <div class="field">
+              <label for="grace">Grace period (epochs)</label>
+              <input id="grace" name="grace" type="number" min="1" max="1000"
+                [ngModel]="gracePeriod()" (ngModelChange)="gracePeriod.set(+$event)" />
+              <p class="field__hint">Epochs a trial gets before it can be stopped.</p>
+            </div>
+            <div class="field">
+              <label for="reduction">Reduction factor</label>
+              <input id="reduction" name="reduction" type="number" min="2" max="10"
+                [ngModel]="reductionFactor()" (ngModelChange)="reductionFactor.set(+$event)" />
+            </div>
+          }
+        </div>
+        <p class="field__hint">
+          Trials are full training runs, and Ray decides for itself how many to start at once. On a
+          small machine ask for few trials and few epochs: trials that cannot get enough CPU can
+          fail outright, and the run then finishes with fewer results than you asked for.
+        </p>
+      </section>
+    }
+
     @if (problems().length) {
       <section class="banner">
         <div>
@@ -288,10 +465,18 @@
 
     <div class="row">
       <button class="btn btn--primary" type="submit" [disabled]="!canSubmit()">
-        {{ submitting() ? 'Starting…' : 'Start training' }}
+        @if (submitting()) {
+          Starting…
+        } @else {
+          {{ searching() ? 'Start search' : 'Start training' }}
+        }
       </button>
       <span class="subtitle">
-        The run is queued and executed by the server; you can close this page.
+        @if (searching()) {
+          {{ numSamples() }} trials are queued as one job; you can close this page.
+        } @else {
+          The run is queued and executed by the server; you can close this page.
+        }
       </span>
     </div>
   }

@@ -19,9 +19,23 @@ CREATE TABLE IF NOT EXISTS datasets (
     created_at  TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS attachments (
+    id          TEXT PRIMARY KEY,
+    dataset_id  TEXT NOT NULL REFERENCES datasets(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN (
+                    'descriptors', 'atom_features', 'atom_descriptors',
+                    'bond_features', 'bond_descriptors')),
+    filename    TEXT NOT NULL,
+    path        TEXT NOT NULL,
+    n_rows      INTEGER NOT NULL,       -- datapoints the file covers; must match the dataset
+    n_features  INTEGER,                -- columns per datapoint, where that is well defined
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_attachments_dataset ON attachments (dataset_id);
+
 CREATE TABLE IF NOT EXISTS jobs (
     id           TEXT PRIMARY KEY,
-    kind         TEXT NOT NULL CHECK (kind IN ('train', 'predict')),
+    kind         TEXT NOT NULL CHECK (kind IN ('train', 'predict', 'hpopt')),
     name         TEXT NOT NULL,
     status       TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
     params       TEXT NOT NULL,         -- JSON: the options chosen in the UI
@@ -40,10 +54,13 @@ CREATE TABLE IF NOT EXISTS models (
     id              TEXT PRIMARY KEY,
     name            TEXT NOT NULL,
     path            TEXT NOT NULL,      -- file or folder passed to --model-paths
-    source          TEXT NOT NULL CHECK (source IN ('trained', 'uploaded')),
+    source          TEXT NOT NULL CHECK (source IN ('trained', 'uploaded', 'hpopt')),
     task_type       TEXT,
     smiles_columns  TEXT NOT NULL,      -- JSON array
     target_columns  TEXT NOT NULL,      -- JSON array
+    -- How the model was featurized. Predictions must repeat this exactly, so it travels with
+    -- the model rather than being re-chosen at predict time.
+    featurization   TEXT,               -- JSON object
     n_models        INTEGER NOT NULL DEFAULT 1,
     test_metrics    TEXT,               -- JSON object, e.g. {"test/rmse": 0.81}
     train_job_id    TEXT,
@@ -51,7 +68,15 @@ CREATE TABLE IF NOT EXISTS models (
 );
 """
 
-JSON_FIELDS = {"columns", "params", "argv", "smiles_columns", "target_columns", "test_metrics"}
+JSON_FIELDS = {
+    "columns",
+    "params",
+    "argv",
+    "smiles_columns",
+    "target_columns",
+    "test_metrics",
+    "featurization",
+}
 
 
 def now() -> str:
