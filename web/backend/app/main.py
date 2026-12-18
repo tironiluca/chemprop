@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from functools import lru_cache
 import json
 import logging
 from pathlib import Path
@@ -202,6 +203,7 @@ async def meta() -> dict[str, Any]:
         "search_algorithms": sorted(_available_search_algorithms()),
         "trial_schedulers": ["FIFO", "AsyncHyperBand"],
         "hpopt_available": _hpopt_available(),
+        "hpopt_concurrency_cap": _hpopt_concurrency_cap_supported(),
         "max_upload_mb": settings.max_upload_mb,
         "job_slots": settings.max_concurrent_jobs,
     }
@@ -212,6 +214,30 @@ def _hpopt_available() -> bool:
     from importlib.util import find_spec
 
     return find_spec("ray") is not None
+
+
+@lru_cache(maxsize=1)
+def _hpopt_concurrency_cap_supported() -> bool:
+    """Whether the installed chemprop actually honours ``--raytune-max-concurrent-trials``.
+
+    Up to and including 2.3.1 it does not: ``tune_model`` reads the value only to divide
+    ``resources_per_worker`` and never passes it to Ray's ``TuneConfig``, so the cap the flag
+    advertises is silently ignored (chemprop/chemprop#1402). Offering the control anyway would be
+    promising something the backend cannot deliver, so look for the keyword argument in the
+    function that would have to pass it. ``raytune_max_concurrent_trials`` on the left of the
+    division does not match: there is no word boundary before ``max``.
+    """
+    try:
+        from inspect import getsource
+
+        from chemprop.cli.hpopt import tune_model
+    except Exception:  # pragma: no cover - chemprop missing or not importable
+        return False
+
+    try:
+        return re.search(r"\bmax_concurrent_trials\s*=", getsource(tune_model)) is not None
+    except (OSError, TypeError):  # pragma: no cover - source not available, e.g. frozen install
+        return False
 
 
 def _available_search_algorithms() -> set[str]:
@@ -731,6 +757,22 @@ async def submit_hpopt(req: HpoptRequest, dry_run: bool = False) -> dict[str, An
         raise HTTPException(
             status_code=503,
             detail=f"The '{req.raytune_search_algorithm}' search algorithm is not installed",
+        )
+    if (
+        req.raytune_max_concurrent_trials is not None
+        and not _hpopt_concurrency_cap_supported()
+        and req.raytune_num_cpus is None
+        and req.raytune_num_gpus is None
+    ):
+        # On a chemprop without the fix the flag reaches Ray only through the resource division,
+        # which is gated on a CPU or GPU budget. With neither, it does nothing whatsoever, and
+        # queueing the search anyway would look like the cap had been applied.
+        raise HTTPException(
+            status_code=503,
+            detail="This chemprop ignores --raytune-max-concurrent-trials on its own: the value "
+            "never reaches Ray's TuneConfig (chemprop/chemprop#1402), and only divides the "
+            "resources when a CPU or GPU budget is set. Set CPUs for Ray as well, clear the trial "
+            "cap, or upgrade to a chemprop that carries the fix.",
         )
 
     dataset = db.get("datasets", req.dataset_id)

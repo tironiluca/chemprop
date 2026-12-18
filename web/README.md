@@ -129,19 +129,24 @@ the search finishes, the best trial's `best_checkpoint.ckpt` is registered as a 
 predict with, and the run page shows the winning configuration, every trial ranked by validation
 loss, and the full `best_config.toml`.
 
-Two things worth knowing before starting a long search:
+A few things worth knowing before starting a long search:
 
 - **Every trial is a full training run.** Ten trials of fifty epochs is ten times the work of one
   training run, on the same machine.
-- **Concurrency cannot be capped from these flags**, which is why the UI does not offer the
-  setting. Despite its help text, `--raytune-max-concurrent-trials` is not passed to Ray's
-  `TuneConfig`; `chemprop/cli/hpopt.py` uses it only to divide the CPU budget across
-  `ScalingConfig`'s workers, and only when `--raytune-num-cpus` or `--raytune-num-gpus` is given as
-  well. Ray therefore starts as many trials as it thinks fit. Setting `--raytune-num-cpus 1` does
-  not serialize them either — the Train controller takes that CPU and the worker never gets
-  scheduled, so the run hangs. Reported upstream as chemprop/chemprop#1402, with a fix proposed in
-  chemprop/chemprop#1403; both were still open when this was written. Once that lands, the trial
-  cap is worth adding to the search form.
+- **Whether the trial cap works depends on your chemprop.** Up to and including 2.3.1,
+  `--raytune-max-concurrent-trials` is not passed to Ray's `TuneConfig` despite its help text;
+  `chemprop/cli/hpopt.py` uses it only to divide the CPU budget across `ScalingConfig`'s workers,
+  and only when `--raytune-num-cpus` or `--raytune-num-gpus` is given as well. Ray therefore starts
+  as many trials as it thinks fit. Reported upstream as chemprop/chemprop#1402.
+
+  The backend checks for the fix at startup — it looks for the keyword argument in `tune_model` and
+  reports the answer as `hpopt_concurrency_cap` on `/api/meta`. Where the fix is present the search
+  form offers **Trials at once**, a real cap; where it is not, the same field is labelled **Trials
+  to size CPUs for** and says what it actually does, and the API refuses a cap set without a CPU or
+  GPU budget rather than queueing a search that silently ignores it.
+
+  Note that `--raytune-num-cpus 1` is not a workaround on an unfixed chemprop: the Train controller
+  takes that CPU and the worker never gets scheduled, so the run hangs.
 - **So a search can finish with fewer trials than you asked for.** Concurrent trials share a
   Lightning checkpoint directory under `/tmp` and the losers fail with a `FileNotFoundError`. The
   run page reports how many trials finished out of how many were requested rather than quietly

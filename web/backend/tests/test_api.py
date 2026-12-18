@@ -326,6 +326,7 @@ def test_meta_lists_featurization_and_search_choices(client):
     assert kinds["atom_features"]["per_datapoint"] is False
     assert "basic" in meta["search_parameters"]
     assert "random" in meta["search_algorithms"]
+    assert isinstance(meta["hpopt_concurrency_cap"], bool)
 
 
 def test_descriptor_attachment_roundtrip(client):
@@ -474,7 +475,6 @@ def test_hpopt_argv(client):
             search_parameter_keywords=["depth", "dropout"],
             raytune_num_samples=6,
             raytune_search_algorithm="random",
-            raytune_max_concurrent_trials=1,
         ),
     )
     if r.status_code == 503:
@@ -487,9 +487,54 @@ def test_hpopt_argv(client):
     assert "--hpopt-save-dir" in argv
     assert argv[argv.index("--raytune-num-samples") + 1] == "6"
     assert argv[argv.index("--raytune-search-algorithm") + 1] == "random"
-    assert argv[argv.index("--raytune-max-concurrent-trials") + 1] == "1"
+    # the trial cap is only sent when asked for
+    assert "--raytune-max-concurrent-trials" not in argv
     # hyperopt-only flags stay off when another algorithm is chosen
     assert "--hyperopt-n-initial-points" not in argv
+
+
+def test_trial_cap_is_sent_when_chemprop_honours_it(client, monkeypatch):
+    from app import main
+
+    monkeypatch.setattr(main, "_hpopt_concurrency_cap_supported", lambda: True)
+    dataset = upload(client).json()
+    r = client.post(
+        "/api/hpopt?dry_run=true",
+        json=train_body(dataset["id"], raytune_max_concurrent_trials=2),
+    )
+    if r.status_code == 503:
+        pytest.skip("Ray Tune is not installed")
+    assert r.status_code == 201, r.text
+    argv = r.json()["argv"]
+    assert argv[argv.index("--raytune-max-concurrent-trials") + 1] == "2"
+
+
+def test_trial_cap_alone_is_refused_when_chemprop_ignores_it(client, monkeypatch):
+    """Queuing a search that silently drops the cap would be worse than saying so (chemprop#1402)."""
+    from app import main
+
+    monkeypatch.setattr(main, "_hpopt_concurrency_cap_supported", lambda: False)
+    dataset = upload(client).json()
+    r = client.post(
+        "/api/hpopt?dry_run=true",
+        json=train_body(dataset["id"], raytune_max_concurrent_trials=2),
+    )
+    assert r.status_code == 503
+    assert "1402" in str(r.json()["detail"])
+
+    # ... but with a CPU budget it still divides the resources, which is worth keeping
+    r = client.post(
+        "/api/hpopt?dry_run=true",
+        json=train_body(dataset["id"], raytune_max_concurrent_trials=2, raytune_num_cpus=8),
+    )
+    if r.status_code == 503:
+        pytest.skip("Ray Tune is not installed")
+    assert r.status_code == 201, r.text
+    assert "--raytune-max-concurrent-trials" in r.json()["argv"]
+
+    # ... and a search that does not ask for a cap is unaffected
+    r = client.post("/api/hpopt?dry_run=true", json=train_body(dataset["id"]))
+    assert r.status_code == 201, r.text
 
 
 def test_hpopt_grace_period_cannot_exceed_epochs(client):

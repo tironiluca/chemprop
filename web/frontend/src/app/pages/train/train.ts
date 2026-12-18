@@ -131,6 +131,13 @@ export class TrainPage {
 
   protected readonly searching = computed(() => this.mode() === 'search');
 
+  /**
+   * Whether this server's chemprop honours `--raytune-max-concurrent-trials` as a cap. Where it
+   * does not, the flag only divides the CPU budget, so the field says that instead of promising
+   * a limit it cannot keep. See chemprop/chemprop#1402.
+   */
+  protected readonly trialCapHonoured = computed(() => this.meta()?.hpopt_concurrency_cap ?? false);
+
   protected readonly featurized = computed(() => isFeaturized(this.featurization()));
 
   protected readonly featurizationChips = computed(() => {
@@ -182,6 +189,11 @@ export class TrainPage {
         );
       if (this.meta() && !this.meta()!.hpopt_available)
         out.push('This server has no Ray Tune, so hyperparameter search is unavailable.');
+      if (this.maxConcurrentTrials() !== null && !this.trialCapHonoured() && !this.numCpus())
+        out.push(
+          'This server\u2019s chemprop only reads the trial cap to divide the CPU budget, so set ' +
+            'CPUs for Ray as well, or clear the cap.',
+        );
     }
     return out;
   });

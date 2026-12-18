@@ -163,6 +163,7 @@ export interface Meta {
   search_algorithms: string[];
   trial_schedulers: string[];
   hpopt_available: boolean;
+  hpopt_concurrency_cap: boolean;
   max_upload_mb: number;
   job_slots: number;
 }

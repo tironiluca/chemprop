@@ -400,12 +400,19 @@
             <p class="field__hint">Leave empty to let Ray use the whole machine.</p>
           </div>
           <div class="field">
-            <label for="concurrent">Trials to size CPUs for</label>
-            <input id="concurrent" name="concurrent" type="number" min="1" max="64" placeholder="not set"
+            <label for="concurrent">
+              {{ trialCapHonoured() ? 'Trials at once' : 'Trials to size CPUs for' }}
+            </label>
+            <input id="concurrent" name="concurrent" type="number" min="1" max="64" placeholder="no limit"
               [ngModel]="maxConcurrentTrials()" (ngModelChange)="maxConcurrentTrials.set(+$event || null)" />
             <p class="field__hint">
-              Chemprop divides the CPU budget by this number to size each trial. It does not cap
-              how many trials Ray starts at once — nothing here does.
+              @if (trialCapHonoured()) {
+                The most trials Ray runs at the same time. Leave empty to let Ray decide. A CPU
+                budget, if set, is also divided between this many trials.
+              } @else {
+                This chemprop only divides the CPU budget by this number to size each trial; it
+                does not cap how many trials Ray starts at once.
+              }
             </p>
           </div>
           @if (trialScheduler() === 'AsyncHyperBand') {
@@ -423,9 +430,17 @@
           }
         </div>
         <p class="field__hint">
-          Trials are full training runs, and Ray decides for itself how many to start at once. On a
-          small machine ask for few trials and few epochs: trials that cannot get enough CPU can
-          fail outright, and the run then finishes with fewer results than you asked for.
+          @if (trialCapHonoured()) {
+            Trials are full training runs. On a small machine, cap the trials at once: trials that
+            cannot get enough CPU can fail outright, and the run then finishes with fewer results
+            than you asked for.
+          } @else {
+            Trials are full training runs, and this chemprop lets Ray decide for itself how many to
+            start at once (<a href="https://github.com/chemprop/chemprop/issues/1402"
+              target="_blank" rel="noopener">chemprop#1402</a>). On a small machine ask for few
+            trials and few epochs: trials that cannot get enough CPU can fail outright, and the run
+            then finishes with fewer results than you asked for.
+          }
         </p>
       </section>
     }
