@@ -10,7 +10,7 @@
 # container with `--gpus all`.
 
 # --- stage 1: build the Angular bundle -------------------------------------------------------
-FROM node:22-slim AS frontend
+FROM node:22-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS frontend
 
 WORKDIR /build
 COPY web/frontend/package.json web/frontend/package-lock.json ./
@@ -19,7 +19,7 @@ COPY web/frontend/ ./
 RUN npm run build
 
 # --- stage 2: python runtime -----------------------------------------------------------------
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14 AS runtime
 
 # libxrender1 and libxext6 are needed by RDKit
 RUN apt-get update \

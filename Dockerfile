@@ -15,7 +15,7 @@
 # for GPU use (see installation documentation). 
 
 # Parent Image
-FROM condaforge/miniforge3:latest
+FROM condaforge/miniforge3:latest@sha256:006e761a6dcdb6e19e885c54616cad054c960a1191ce92fdf6fbbb9b34e9a279
 
 # Install libxrender1 (required by RDKit) and then clean up
 RUN apt-get update && \

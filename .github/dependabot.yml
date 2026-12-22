@@ -1,0 +1,26 @@
+# Weekly, grouped updates for what is pinned by commit or digest. Chemprop's own Python requirements
+# follow upstream. Major versions are planned changes.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directories: [/, /web]
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 1
+    groups:
+      base-images:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 1
+    groups:
+      actions:
+        patterns: ["*"]
