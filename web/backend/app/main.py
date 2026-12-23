@@ -11,7 +11,17 @@ import secrets
 import shutil
 from typing import Any
 
-from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -83,7 +93,9 @@ runner = JobRunner(db, max_concurrent=settings.max_concurrent_jobs, on_finish=on
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
     logger.info("Data directory: %s", settings.data_dir.resolve())
     logger.info("Job slots: %d", settings.max_concurrent_jobs)
     if settings.token is None:
@@ -106,7 +118,9 @@ def require_auth(request: Request) -> None:
     if settings.token is None:
         return
     header = request.headers.get("authorization", "")
-    presented = header[7:] if header.lower().startswith("bearer ") else request.cookies.get(COOKIE_NAME, "")
+    presented = (
+        header[7:] if header.lower().startswith("bearer ") else request.cookies.get(COOKIE_NAME, "")
+    )
     if not secrets.compare_digest(presented, settings.token):
         raise HTTPException(status_code=401, detail="Invalid or missing token")
 
@@ -440,8 +454,7 @@ def _validate_columns(dataset: dict[str, Any], *groups: list[str]) -> None:
         missing = [c for c in group if c not in known]
         if missing:
             raise HTTPException(
-                status_code=422,
-                detail=f"Columns not in '{dataset['name']}': {', '.join(missing)}",
+                status_code=422, detail=f"Columns not in '{dataset['name']}': {', '.join(missing)}"
             )
 
 
@@ -455,13 +468,16 @@ async def submit_train(req: TrainRequest, dry_run: bool = False) -> dict[str, An
     overlap = set(req.smiles_columns) & set(req.target_columns)
     if overlap:
         raise HTTPException(
-            status_code=422, detail=f"A column cannot be both SMILES and target: {', '.join(overlap)}"
+            status_code=422,
+            detail=f"A column cannot be both SMILES and target: {', '.join(overlap)}",
         )
 
     job_id = new_id()
     work_dir = settings.jobs_dir / job_id
     try:
-        argv = build_train_argv(req, Path(dataset["path"]).resolve(), (work_dir / "output").resolve())
+        argv = build_train_argv(
+            req, Path(dataset["path"]).resolve(), (work_dir / "output").resolve()
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
     if dry_run:
@@ -502,9 +518,7 @@ async def submit_predict(req: PredictRequest, dry_run: bool = False) -> dict[str
     model_path = Path(model["path"])
     if not model_path.exists():
         raise HTTPException(status_code=410, detail="The model file is missing from disk")
-    checkpoints = (
-        sorted(model_path.rglob("*.pt")) if model_path.is_dir() else [model_path]
-    )
+    checkpoints = sorted(model_path.rglob("*.pt")) if model_path.is_dir() else [model_path]
     if not checkpoints:
         raise HTTPException(status_code=410, detail="No checkpoints found for this model")
 
@@ -576,6 +590,7 @@ class SpaStaticFiles(StaticFiles):
 if settings.static_dir.is_dir():
     app.mount("/", SpaStaticFiles(directory=settings.static_dir, html=True), name="frontend")
 else:  # dev: `ng serve` proxies /api here, so the root is only a hint
+
     @app.get("/")
     async def no_frontend() -> JSONResponse:
         return JSONResponse(

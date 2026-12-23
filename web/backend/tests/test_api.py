@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import os
 from pathlib import Path
 import sys
 
@@ -20,9 +19,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("CHEMPROP_UI_STATIC_DIR", str(tmp_path / "no-frontend"))
     for mod in [m for m in list(sys.modules) if m.startswith("app")]:
         del sys.modules[mod]
-    from fastapi.testclient import TestClient
-
     from app.main import app, runner
+    from fastapi.testclient import TestClient
 
     monkeypatch.setattr(runner, "start", lambda: None)
     monkeypatch.setattr(runner, "shutdown", lambda: None)
@@ -169,7 +167,9 @@ def test_predict_argv_from_an_uploaded_checkpoint(client, tmp_path):
     dataset = upload(client).json()
     model = client.post(
         "/api/models",
-        files={"file": ("model.pt", io.BytesIO(b"not-a-real-checkpoint"), "application/octet-stream")},
+        files={
+            "file": ("model.pt", io.BytesIO(b"not-a-real-checkpoint"), "application/octet-stream")
+        },
         data={
             "name": "logP v1",
             "task_type": "regression-mve",
@@ -253,9 +253,8 @@ def test_token_protects_the_api(tmp_path, monkeypatch):
     monkeypatch.setenv("CHEMPROP_UI_TOKEN", "s3cret")
     for mod in [m for m in list(sys.modules) if m.startswith("app")]:
         del sys.modules[mod]
-    from fastapi.testclient import TestClient
-
     from app.main import app, runner
+    from fastapi.testclient import TestClient
 
     monkeypatch.setattr(runner, "start", lambda: None)
     monkeypatch.setattr(runner, "shutdown", lambda: None)

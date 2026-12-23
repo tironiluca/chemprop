@@ -113,7 +113,11 @@ def build_train_argv(req: TrainRequest, data_path: Path, output_dir: Path) -> li
 
 
 def build_predict_argv(
-    req: PredictRequest, test_path: Path, model_paths: list[Path], output_path: Path, task_type: str | None
+    req: PredictRequest,
+    test_path: Path,
+    model_paths: list[Path],
+    output_path: Path,
+    task_type: str | None,
 ) -> list[str]:
     if req.uncertainty_method != "none":
         allowed = UNCERTAINTY_BY_TASK.get(task_type or "", set())
