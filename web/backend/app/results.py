@@ -23,7 +23,9 @@ class ResultsError(ValueError):
 def _test_indices(output_dir: Path, replicate: int = 0) -> list[int]:
     splits_file = output_dir / "splits.json"
     if not splits_file.exists():
-        raise ResultsError("This run did not write splits.json, so observed values cannot be matched")
+        raise ResultsError(
+            "This run did not write splits.json, so observed values cannot be matched"
+        )
     splits = json.loads(splits_file.read_text())
     if not isinstance(splits, list) or replicate >= len(splits):
         raise ResultsError("splits.json does not contain this replicate")
@@ -77,13 +79,7 @@ def parity_data(
         ).dropna(subset=["observed", "predicted"])
         if len(pair) > MAX_POINTS:
             pair = pair.sample(MAX_POINTS, random_state=0).sort_index()
-        series.append(
-            {
-                "target": target,
-                "n": int(len(pair)),
-                "points": pair.to_dict("records"),
-            }
-        )
+        series.append({"target": target, "n": int(len(pair)), "points": pair.to_dict("records")})
 
     if not series:
         raise ResultsError("None of the target columns were found in both files")
@@ -122,10 +118,5 @@ def training_curve(output_dir: Path) -> list[dict[str, Any]]:
             .astype(object)
             .where(lambda d: d.notna(), None)
         )
-        out.append(
-            {
-                "model": metrics_file.parts[-4],
-                "epochs": rows.to_dict("records"),
-            }
-        )
+        out.append({"model": metrics_file.parts[-4], "epochs": rows.to_dict("records")})
     return out

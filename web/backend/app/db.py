@@ -92,7 +92,9 @@ class Database:
 
     @staticmethod
     def _encode(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: json.dumps(v) if k in JSON_FIELDS and v is not None else v for k, v in values.items()}
+        return {
+            k: json.dumps(v) if k in JSON_FIELDS and v is not None else v for k, v in values.items()
+        }
 
     # generic helpers -------------------------------------------------------------------------
     def insert(self, table: str, values: dict[str, Any]) -> dict[str, Any]:
@@ -111,10 +113,14 @@ class Database:
 
     def get(self, table: str, id_: str) -> dict[str, Any] | None:
         with self.connect() as con:
-            return self._decode(con.execute(f"SELECT * FROM {table} WHERE id = ?", (id_,)).fetchone())
+            return self._decode(
+                con.execute(f"SELECT * FROM {table} WHERE id = ?", (id_,)).fetchone()
+            )
 
     def list(self, table: str, where: str = "", params: tuple = ()) -> list[dict[str, Any]]:
-        sql = f"SELECT * FROM {table} {('WHERE ' + where) if where else ''} ORDER BY created_at DESC"
+        sql = (
+            f"SELECT * FROM {table} {('WHERE ' + where) if where else ''} ORDER BY created_at DESC"
+        )
         with self.connect() as con:
             return [self._decode(r) for r in con.execute(sql, params).fetchall()]  # type: ignore[misc]
 
@@ -133,7 +139,8 @@ class Database:
             if row is None:
                 return None
             con.execute(
-                "UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?", (now(), row["id"])
+                "UPDATE jobs SET status = 'running', started_at = ? WHERE id = ?",
+                (now(), row["id"]),
             )
         return self.get("jobs", row["id"])
 

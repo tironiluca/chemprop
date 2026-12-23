@@ -18,11 +18,7 @@ TaskType = Literal[
 ]
 
 SplitType = Literal[
-    "random",
-    "scaffold_balanced",
-    "random_with_repeated_smiles",
-    "kennard_stone",
-    "kmeans",
+    "random", "scaffold_balanced", "random_with_repeated_smiles", "kennard_stone", "kmeans"
 ]
 
 Aggregation = Literal["mean", "sum", "norm"]
